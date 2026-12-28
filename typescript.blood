@@ -146,9 +146,10 @@ const LISTED: u32 = 32 // `export { x }`
 @derive(Copy, Eq)
 priv enum What { Plain, NsVar, NsOther, Import, Alias, Space }
 
-/// A declared variable. `id` is the import name, alias or space it stands for.
+/// A declared variable. `id` is the import name, alias or space it stands for. `at` is where a statement declares it, if
+/// the name may have to change, and `short` says that it stands alone in a pattern: `{ x }`.
 @derive(Copy)
-priv struct Decl { scope: u32, name: u32, what: What, id: u32 }
+priv struct Decl { scope: u32, name: u32, what: What, id: u32, at: u64, short: bool }
 
 /// `space` is the enum or namespace whose body it is.
 @derive(Copy)
@@ -200,7 +201,7 @@ priv struct Import {
 priv struct Alias { s: u64, e: u64, hazard: bool, name: u32, exported: bool, require: bool, used: bool, ns: u32 }
 
 /// What a CommonJS module exports: the text of the name in the object, and the variable or the use it reads.
-priv struct Out { key: str, sort: str, local: str, use_at: u32, from: u32, source: str }
+priv struct Out { key: str, sort: str, local: str, own: u32, use_at: u32, from: u32, source: str }
 
 /// Another module that is exported from: `export { x } from "y"` (`names`), `export * from` and `export * as ns from`.
 priv struct Again { s: u64, e: u64, hazard: bool, lit: str, how: u8, var_name: str, whole: bool }
@@ -225,7 +226,6 @@ priv struct Ex { k: K, r: u32, low: u32, s: u64 }
 priv struct Fn { body: bool, props: u64 }
 
 /// Where to go back to when an attempt fails.
-@derive(Copy)
 priv struct Mark {
     t: Tok, prev: u64, asi: u64, open_at: u64, scope: u32, space: u32, depth: u32
     in_async: bool, in_gen: bool, top: bool, cond: bool, no_in: bool, no_cond: bool, ambient: bool
@@ -295,6 +295,7 @@ priv struct P {
     hoisted: str // what goes before the first code
     open_braces: u32 // of bodies and blocks
     numbers: Map<str, u64> // the last number given to a name by `unique`
+    renamed: Map<u32, str> // the file's own `module`, `exports` and `require` in CommonJS
 }
 
 /// `export default` in CommonJS: `how` is 1 for a value, 2 for a function or class without a name. `named` is the name if
@@ -308,7 +309,7 @@ pub fn strip(src: str, name: str, format: Format) -> str fails { Bad } {
     let p = start(src, format)
     try {
         p.program()?
-        p.finish()?
+        p.finish()
     } catch {
         Stop { at, text } => {
             let line: u64 = 1
@@ -334,7 +335,7 @@ priv fn start(src: str, format: Format) -> P {
         in_async: false, in_gen: false, top: true, cond: false, no_in: false, no_cond: false, ambient: false, quiet: 0
         edits: Vec.with_capacity(n / 40 + 16), refs: Vec.with_capacity(n / 20 + 16), decls: [], scopes: [Scope { up: NONE, function: true, space: NONE }], spaces: [], members: [], specs: [], imports: [], aliases: []
         outs: [], agains: [], gives: [], listed: [], targets: [], supers: [], super_end: 0, lead: NOWHERE, props: [], types: [], commons: [], open_args: [], not_args: Set.new(), not_arrow: Set.new()
-        exports: false, begin: 0, first: NOWHERE, real: NOWHERE, def: Def { how: 0, s: 0, e: 0, end: 0, hazard: false, named: NONE }, last_name: NONE, last_head: 0, after: "", hoisted: "", open_braces: 0, numbers: Map.new()
+        exports: false, begin: 0, first: NOWHERE, real: NOWHERE, def: Def { how: 0, s: 0, e: 0, end: 0, hazard: false, named: NONE }, last_name: NONE, last_head: 0, after: "", hoisted: "", open_braces: 0, numbers: Map.new(), renamed: Map.new()
     }
     let from: u64 = 0
     for i in 0..=WORDS.len() {
@@ -843,7 +844,7 @@ priv fn P.new_scope(mut p: P, function: bool, space: u32) -> u32 {
     p.scopes.len().to_u32() - 1
 }
 
-priv fn P.declare(mut p: P, scope: u32, name: u32, what: What, id: u32) { p.decls.push(Decl { scope, name, what, id }) }
+priv fn P.declare(mut p: P, scope: u32, name: u32, what: What, id: u32) { p.decls.push(Decl { scope, name, what, id, at: NOWHERE, short: false }) }
 
 /// The scope of the function, where a `var` goes.
 priv fn P.var_scope(p: P) -> u32 {
@@ -985,7 +986,7 @@ priv fn P.named_type(mut p: P) -> bool fails { Stop } {
                     p.ty()?
                     p.no_cond = outer
                     outer || p.t.k != .Question
-                } catch { _ => false }
+                } catch { Stop { .. } => false }
                 p.quiet -= 1
                 if !ok { p.back(m) }
             }
@@ -1099,7 +1100,7 @@ priv fn P.function_ahead(mut p: P) -> bool fails { Stop } {
                 p.next()?
                 p.t.k == .Arrow
             } else { false }
-        } catch { _ => false }
+        } catch { Stop { .. } => false }
         p.quiet -= 1
         ok
     }
@@ -1429,7 +1430,7 @@ priv fn P.generic_arrow(mut p: P) -> Option<Ex> fails { Stop } {
     let ok = try {
         p.type_params()?
         p.t.k == .LParen
-    } catch { _ => false }
+    } catch { Stop { .. } => false }
     p.quiet -= 1
     if !ok {
         p.back(m)
@@ -1565,8 +1566,8 @@ priv fn P.try_type_args(mut p: P) -> bool {
     let read = try {
         p.type_args(true)?
         true
-    } catch { _ => false }
-    let ok = read && (p.after_type_args() catch { _ => false })
+    } catch { Stop { .. } => false }
+    let ok = read && (p.after_type_args() catch { Stop { .. } => false })
     p.quiet -= 1
     if ok {
         p.blank(s, p.prev)
@@ -1713,7 +1714,7 @@ priv fn P.async_paren(mut p: P, s: u64, arrows: bool) -> Option<Ex> fails { Stop
         let ok = try {
             p.type_params()?
             p.t.k == .LParen
-        } catch { _ => false }
+        } catch { Stop { .. } => false }
         p.quiet -= 1
         if !ok {
             p.back(m)
@@ -1850,7 +1851,7 @@ priv fn P.typed_arrow(mut p: P, base: u64, close: u64, is_async: bool, outer: u3
         p.ty()?
         p.leave(b)
         p.t.k == .Arrow && !p.t.nl
-    } catch { _ => false }
+    } catch { Stop { .. } => false }
     p.quiet -= 1
     if !typed {
         p.back(m)
@@ -1872,7 +1873,7 @@ priv fn P.typed_arrow(mut p: P, base: u64, close: u64, is_async: bool, outer: u3
     let read = try {
         p.arrow_body(is_async)?
         p.t.k == .Colon
-    } catch { _ => false }
+    } catch { Stop { .. } => false }
     if read {
         p.scope = outer
         return true
@@ -2017,6 +2018,7 @@ priv fn P.function(mut p: P, statement: bool, export: u64, nameless: bool) -> bo
     let head = p.prev
     let outer = p.scope
     let name = NONE
+    let at = p.t.start
     if p.t.k == .Name && p.t.name >= RESERVED || (statement && !nameless) { name = p.expect_name()? }
     if !statement {
         p.scope = p.new_scope(false, NONE)
@@ -2027,7 +2029,10 @@ priv fn P.function(mut p: P, statement: bool, export: u64, nameless: bool) -> bo
     if !f.body {
         if !statement { fail p.expected("\"{\"") }
         p.semicolon()?
-    } else if statement && name != NONE { p.declared(outer, name, export, false) }
+    } else if statement && name != NONE {
+        p.declared(outer, name, export, false)
+        p.declared_at(at, false)
+    }
     p.last_name = name
     p.last_head = head
     p.depth -= 1
@@ -2041,9 +2046,16 @@ priv fn P.declared(mut p: P, scope: u32, name: u32, export: u64, variable: bool)
     if export != NOWHERE && p.space == NONE && p.format == .CommonJS { p.export_name(name) }
 }
 
+/// Where the last declared name stands.
+priv fn P.declared_at(mut p: P, at: u64, short: bool) {
+    let n = p.decls.len() - 1
+    p.decls[n].at = at
+    p.decls[n].short = short
+}
+
 priv fn P.export_name(mut p: P, name: u32) {
     let text = p.name(name)
-    p.outs.push(Out { key: text.clone(), sort: text.clone(), local: text, use_at: NONE, from: NONE, source: "" })
+    p.outs.push(Out { key: text.clone(), sort: text.clone(), local: text, own: name, use_at: NONE, from: NONE, source: "" })
 }
 
 /// Type parameters, parameters, the type of the result and the body.
@@ -2238,6 +2250,7 @@ priv fn P.bound_value(mut p: P) fails { Stop } {
 
 priv fn P.bind(mut p: P, scope: u32, export: u64, t: Tok, flags: u32) {
     p.declared(scope, t.name, export, true)
+    p.declared_at(t.start, flags == SHORT)
     if export != NOWHERE && p.space != NONE { let _ = p.use_name(t.start, t.name, flags) }
 }
 
@@ -2248,9 +2261,13 @@ priv fn P.class(mut p: P, statement: bool, export: u64, nameless: bool) fails { 
     let head = p.prev
     let outer = p.scope
     let name = NONE
+    let at = p.t.start
     if (p.t.k == .Name && p.t.name >= RESERVED && p.t.name != IMPLEMENTS) || (statement && !nameless) { name = p.expect_name()? }
     if statement {
-        if name != NONE { p.declared(outer, name, export, false) }
+        if name != NONE {
+            p.declared(outer, name, export, false)
+            p.declared_at(at, false)
+        }
     } else {
         p.scope = p.new_scope(false, NONE)
         if name != NONE { p.declare(p.scope, name, .Plain, 0) }
@@ -3191,7 +3208,7 @@ priv fn P.export_names(mut p: P, hazard: bool, s: u64) -> bool fails { Stop } {
 priv fn P.out(mut p: P, key: Tok, use_at: u32, from: u32, source: str) {
     let text = p.text(key.start, key.end)
     let sort = if key.k == .Str { p.text(key.start + 1, key.end - 1) } else { text.clone() }
-    p.outs.push(Out { key: text, sort, local: "", use_at, from, source: source.clone() })
+    p.outs.push(Out { key: text, sort, local: "", own: NONE, use_at, from, source: source.clone() })
 }
 
 priv fn P.export_default(mut p: P, hazard: bool, s: u64) -> bool fails { Stop } {
@@ -3226,7 +3243,7 @@ priv fn P.export_default(mut p: P, hazard: bool, s: u64) -> bool fails { Stop } 
             } else {
                 p.drop(s, inner, hazard)
                 let local = p.name(p.last_name)
-                p.outs.push(Out { key: "default", sort: "default", local, use_at: NONE, from: NONE, source: "" })
+                p.outs.push(Out { key: "default", sort: "default", local, own: p.last_name, use_at: NONE, from: NONE, source: "" })
             }
         }
         return true
@@ -3256,7 +3273,7 @@ priv struct Tables { vars: Map<u64, u32>, exported: Map<u64, u32>, members: Map<
 
 priv fn pair(a: u32, b: u32) -> u64 { (a.to_u64() << 32) | b.to_u64() }
 
-priv fn P.finish(mut p: P) fails { Stop } {
+priv fn P.finish(mut p: P) {
     let t = Tables { vars: Map.new(), exported: Map.new(), members: Map.new(), hot: Vec.filled(p.names.len(), false), to: [] }
     p.fill(mut t)
     p.count_uses(t)
@@ -3266,7 +3283,10 @@ priv fn P.finish(mut p: P) fails { Stop } {
         let param = p.unique(base, false)
         p.spaces[i].param = param
     }
-    if p.format == .CommonJS { p.name_modules(t) }
+    if p.format == .CommonJS {
+        p.rename_own()
+        p.name_modules(t)
+    }
     for i in 0..p.refs.len() { p.rewrite(t, i) }
     for i in 0..p.spaces.len() { p.write_space(t, i) }
     for i in 0..p.gives.len() {
@@ -3304,6 +3324,7 @@ priv fn P.default_is_type(p: P, t: Tables) -> bool {
 priv fn P.fill(mut p: P, mut t: Tables) {
     t.hot[MODULE.to_u64()] = true
     t.hot[EXPORTS.to_u64()] = true
+    t.hot[REQUIRE.to_u64()] = true
     for d in p.decls { if d.what != .Plain { t.hot[d.name.to_u64()] = true } }
     for m in p.members { t.hot[m.name.to_u64()] = true }
     for l in p.listed { t.hot[p.refs[l.use_at.to_u64()].name.to_u64()] = true }
@@ -3410,7 +3431,7 @@ priv fn P.value_of(mut p: P, t: Tables, from: u64, to: u64) -> Val {
         p.prev = from
         let v = p.computed(t, 0)?
         if p.prev == to { v } else { .Unknown }
-    } catch { _ => .Unknown }
+    } catch { Stop { .. } => .Unknown }
     p.quiet -= 1
     p.back(m)
     v
@@ -3634,9 +3655,15 @@ priv fn P.rewrite(mut p: P, t: Tables, i: u64) {
                 p.write_constant(t, r, d.id)
                 return
             }
-            if d.what != .Import || p.format != .CommonJS { return }
-            text = p.import_text(d.id)
-            if text == name { return }
+            if p.format != .CommonJS { return }
+            if d.what == .Plain && d.scope == 0 && p.renamed.contains(d.name) {
+                wrap = 0
+                text = p.own_name(d.name)
+            } else {
+                if d.what != .Import { return }
+                text = p.import_text(d.id)
+                if text == name { return }
+            }
         }
     }
     if r.flags & wrap != 0 { text = if r.flags & SEMI != 0 { ";(0, $text)" } else { "(0, $text)" } }
@@ -3731,7 +3758,7 @@ priv fn P.write_alias(mut p: P, i: u64) {
 
 /// Where the next name after `from` starts.
 priv fn P.name_after(mut p: P, from: u64) -> u64 {
-    let t = p.scan(from) catch { _ => return from }
+    let t = p.scan(from) catch { Stop { .. } => return from }
     t.start
 }
 
@@ -3773,12 +3800,32 @@ priv fn P.module_variable(mut p: P, lit: str) -> str {
 }
 
 /// Names the variables that hold the modules it imports.
+/// A module that declares `module`, `exports` or `require` itself gets another name for it: what is written for imports
+/// and exports needs those, and they are parameters of the function around a CommonJS module.
+priv fn P.rename_own(mut p: P) {
+    if !p.exports && p.imports.len() == 0 && p.agains.len() == 0 { return }
+    for i in 0..p.decls.len() {
+        let d = p.decls[i]
+        if d.scope != 0 || d.what != .Plain || d.at == NOWHERE || !(d.name == MODULE || d.name == EXPORTS || d.name == REQUIRE) { continue }
+        let name = p.name(d.name)
+        if !p.renamed.contains(d.name) {
+            let other = p.unique(name, false)
+            p.renamed.insert(d.name, other)
+        }
+        let other = p.own_name(d.name)
+        p.put(d.at, d.at + name.len(), if d.short { "$name: $other" } else { other })
+    }
+}
+
+/// The name that a variable of the file has in the output.
+priv fn P.own_name(p: P, name: u32) -> str { p.renamed.lookup(name) ?? p.name(name) }
+
 priv fn P.name_modules(mut p: P, t: Tables) {
     for i in 0..p.imports.len() {
         if p.imports[i].bare { continue }
         let lit = p.imports[i].lit.clone()
         let to = p.imports[i].to.to_u64()
-        p.imports[i].var_name = if p.imports[i].star && p.specs[to - 1].used { p.name(p.specs[to - 1].decl_name) } else { p.module_variable(lit) }
+        p.imports[i].var_name = if p.imports[i].star && p.specs[to - 1].used && !(p.specs[to - 1].decl_name == MODULE || p.specs[to - 1].decl_name == EXPORTS || p.specs[to - 1].decl_name == REQUIRE) { p.name(p.specs[to - 1].decl_name) } else { p.module_variable(lit) }
     }
     for i in 0..p.agains.len() {
         let lit = p.agains[i].lit.clone()
@@ -3858,7 +3905,7 @@ priv fn P.write_default(mut p: P, t: Tables) {
         return
     }
     let v = p.unique("__default", true)
-    p.outs.push(Out { key: "default", sort: "default", local: v.clone(), use_at: NONE, from: NONE, source: "" })
+    p.outs.push(Out { key: "default", sort: "default", local: v.clone(), own: NONE, use_at: NONE, from: NONE, source: "" })
     if p.def.how == 1 {
         p.put(p.def.s, p.def.e, "var $v =")
         return
@@ -3878,14 +3925,14 @@ priv fn P.write_exports(mut p: P, t: Tables) {
     let seen: Set<str> = Set.new()
     for o in p.outs {
         if seen.contains(o.sort) { continue }
-        let value = o.local.clone()
+        let value = if o.own != NONE { p.own_name(o.own) } else { o.local.clone() }
         if o.from != NONE {
             let base = p.agains[o.from.to_u64()].var_name
             value = if o.source == "" { base.clone() } else { member_of(base, o.source) }
         } else if o.use_at != NONE {
             let r = o.use_at.to_u64()
             if t.to[r] == .Nothing { continue }
-            value = if p.stands_for(t, r, .Import) is .Some(s) { p.import_text(s.to_u32()) } else { p.name(p.refs[r].name) }
+            value = if p.stands_for(t, r, .Import) is .Some(s) { p.import_text(s.to_u32()) } else if t.to[r] is .Declared { decl } && p.decls[decl.to_u64()].what == .Plain { p.own_name(p.refs[r].name) } else { p.name(p.refs[r].name) }
         }
         let _ = seen.insert(o.sort.clone())
         all.push((o.sort.clone(), "${o.key}: () => $value"))

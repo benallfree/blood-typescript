@@ -36,7 +36,7 @@ priv fn outcome(src: str, format: Format) -> str {
             let v = js.js_eval(mut cx, "run(function (exports, require, module) {$code\n})", "a.ts", 0)?
             js.js_to_text(mut cx, v)?
         } catch {
-            _ => {
+            js.Throw { .. } => {
                 let e = js.js_take_error(mut cx)
                 "threw ${js.js_error_text(mut cx, e)}"
             }
@@ -368,7 +368,10 @@ test "CommonJS modules" {
             ("import d, * as ns from \"cjs\"; log(d === ns.default, ns.k); import dq, {k} from \"cjs\"; log(dq.k, k)", "requires cjs\nrequires cjs\ntrue \"K\"\n\"K\" \"K\""),
             ("import {a} from \"esm\"; function q(a) { return a } class W { a = a; static { log(a) } } log(q(3), new W().a, {a: 2}.a, (({a}) => a)({a: 7})); for (let a = 0; a < 1; a++) log(a); log(a)", "requires esm\n\"A\"\n3 \"A\" 2 7\n0\n\"A\""),
             ("import {a as let_} from \"esm\"; export {let_ as x, let_ as y}; export const f = () => let_; export default let_", "requires esm\nexports esm default=\"A\" f=\"fn\" x=\"A\" y=\"A\""),
-            ("import {a} from \"esm\"; if (a) throw new Error(\"boom \" + a)", "requires esm\nError: boom A")
+            ("import {a} from \"esm\"; if (a) throw new Error(\"boom \" + a)", "requires esm\nError: boom A"),
+            ("import {a} from \"esm\"; const module = {a}; log(module, module.a); export {module}; export const {require = 3, b: exports} = {b: 4}; log({require}, exports, ((require) => require)(5))", "requires esm\n{\"a\":\"A\"} \"A\"\n{\"require\":3} 4 5\nexports esm exports=4 module={\"a\":\"A\"} require=3"),
+            ("import {a} from \"esm\"; export default function require() { return a } { let module = 1; log(module) } log(require()); let module; ({module} = {module: 2}); export class exports { m = module }; log(new exports)", "requires esm\n1\n\"A\"\n{\"m\":2}\nexports esm default=\"fn\" exports=\"fn\""),
+            ("import * as module from \"esm\"; export const a = module.a", "requires esm\nexports esm a=\"A\"")
         ], .CommonJS)
     }
 }

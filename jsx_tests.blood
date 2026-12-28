@@ -29,3 +29,24 @@ test "names of the caller" {
 test "characters by number" {
     assert calls("x = <b>&#65;&#xe9;&#x20AC;&#x1F600;&#xD800;&#9999999;</b>", "a.tsx", Names {})? == "x = __h(\"b\", null, \"Aé€😀&#xD800;&#9999999;\")"
 }
+
+test "where elements start" {
+    for (src, wanted) in [
+        ("if (a) <b/>", "if (a) __h(\"b\", null)"),
+        ("for await (const a of (b)) <i>{a}</i>", "for await (const a of (b)) __h(\"i\", null, a)"),
+        ("if (a) /<b>/.test(c); a.if(b) < c", "if (a) /<b>/.test(c); a.if(b) < c"),
+        ("x = (a) < b", "x = (a) < b"),
+        ("x = < b > c < / b >", "x = __h(\"b\", null, \" c \")")
+    ] { assert calls(src, "a.tsx", Names {})? == wanted }
+}
+
+test "types of components and functions" {
+    assert calls("x = <A<Map<string, (a: \">\") => void>> b=\"1\"/>", "a.tsx", Names {})? == "x = __h(A, { \"b\": \"1\" })"
+    assert calls("x = <A<string>>q</A>", "a.tsx", Names {})? == "x = __h(A, null, \"q\")"
+    for same in ["f = <const T,>(a: T) => a", "f = <const T extends B>(a: T) => a", "f = < T, >(a: T) => a"] { assert calls(same, "a.tsx", Names {})? == same }
+}
+
+test "characters by name" {
+    assert calls("x = <b a='&eacute;'>&hearts;&euro;&bogus;&amp;amp;</b>", "a.tsx", Names {})? == "x = __h(\"b\", { \"a\": \"\u{E9}\" }, \"\u{2665}\u{20AC}&bogus;&amp;\")"
+    assert (try calls("x = <a>></a>", "a.tsx", Names {})) is .Err(e) && e.message == "a.tsx:1:8: The character \">\" is not valid inside a JSX element" && e.line == 1 && e.column == 8
+}

@@ -6,6 +6,10 @@ pub fn main() -> u8 {
     provide { std.sys.Host } {
         try {
             let args = std.os.args()
+            if args[0] == "speed" {
+                for path in std.sys.Fs.read_text(args[1])?.lines() { timed(path, std.sys.Fs.read_text(path)?)? }
+                return 0
+            }
             let format: typescript.Format = match args[0] {
                 "cjs" => .CommonJS
                 "esm" => .Module
@@ -37,4 +41,17 @@ pub fn main() -> u8 {
 fn turned(src: str, jsx: bool, format: typescript.Format) -> str fails { typescript.Bad } {
     if !jsx { return typescript.strip(src, "a.ts", format)? }
     typescript.strip(typescript.jsx.calls(src, "a.ts", typescript.jsx.Names {})?, "a.ts", format)?
+}
+
+fn timed(path: str, src: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let times: Vec<u64> = []
+    let size: u64 = 0
+    for _ in 0..60 {
+        let from = std.perf.now_ns()
+        let made = try turned(src, path.ends_with("x"), .Module)
+        times.push((std.perf.now_ns() - from) / 1000)
+        size += if made is .Ok(code) { code.len() } else { 0 }
+    }
+    times.sort()
+    std.sys.Stdio.write_out("${times[0]} us at best, ${times[30]} us in the middle, ${src.split("\n").len()} lines, ${src.len()} bytes, ${if size == 0 { "refused" } else { "ok" }}: $path\n")?
 }
