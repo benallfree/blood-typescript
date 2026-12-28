@@ -1,11 +1,11 @@
 Lock {
   deps: [
     LockedDep {
-      name: "js"
-      url: "file:///Volumes/Code/repos/quickjs-blood-package"
-      version: "0.1.0"
-      commit: "67cec36785551f33871c89f477866b9f31899bb3"
-      hash: "blake3:01c3ee1682e29579050e1d01d0e31e1f8b5f514ed5acfad42c9520695119a2dc"
+      name: "quickjs"
+      url: "https://github.com/benallfree/blood-quickjs.git"
+      version: "0.2.0"
+      commit: "20db8a6990a80bd9ce12fd85a15c7bf7d581ded3"
+      hash: "blake3:9f57ea6a780979c3a8c8304e44c040b8affb5cef053d0b70e2a89cba7937db35"
       test_only: true
     }
   ]

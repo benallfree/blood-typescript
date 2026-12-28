@@ -29,16 +29,16 @@ const PRELUDE: str = "var L = []; var show = (k, v) => typeof v === \"function\"
 /// What a module logs and exports, or how it fails, in QuickJS.
 priv fn outcome(src: str, format: Format) -> str {
     let code = strip(src, "a.ts", format) catch { Bad { message, .. } => return "fails: $message" }
-    provide { js.Host.Null } {
-        let cx = js.js_new_engine(js.Limits {})
+    provide { quickjs.Host.Null } {
+        let cx = quickjs.js_new_engine(quickjs.Limits {})
         try {
-            let _ = js.js_eval(mut cx, PRELUDE, "prelude.js", 0)?
-            let v = js.js_eval(mut cx, "run(function (exports, require, module) {$code\n})", "a.ts", 0)?
-            js.js_to_text(mut cx, v)?
+            let _ = quickjs.js_eval(mut cx, PRELUDE, "prelude.js", 0)?
+            let v = quickjs.js_eval(mut cx, "run(function (exports, require, module) {$code\n})", "a.ts", 0)?
+            quickjs.js_to_text(mut cx, v)?
         } catch {
-            js.Throw { .. } => {
-                let e = js.js_take_error(mut cx)
-                "threw ${js.js_error_text(mut cx, e)}"
+            quickjs.Throw { .. } => {
+                let e = quickjs.js_take_error(mut cx)
+                "threw ${quickjs.js_error_text(mut cx, e)}"
             }
         }
     }
