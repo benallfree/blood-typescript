@@ -1,6 +1,6 @@
 # typescript
 
-Turns TypeScript and JSX into JavaScript, as a package for Blood programs (Blood 0.0.25). It needs no capabilities and has no dependencies. Its tests use the package [quickjs](https://github.com/benallfree/blood-quickjs), which projects that use this one don't fetch. In a new clone, run `blood pkg fetch` before `blood test`.
+Turns TypeScript and JSX into JavaScript, as a package for Blood programs (Blood 0.0.25). It needs no capabilities and has no dependencies. Its tests use the package [quickjs](https://github.com/bloodhq/quickjs), which projects that use this one don't fetch. In a new clone, run `blood pkg fetch` before `blood test`.
 
 Every line of the output has the number it had in the source, so errors at run time name the right line without a source map. Code after a removed type stays in its column too, unless something had to be written before it in the line, as for an enum or JSX.
 
@@ -9,7 +9,7 @@ Every line of the output has the number it had in the source, so errors at run t
 ### Command line
 
 ```bash
-blood pkg add github:benallfree/blood-typescript@v0.1.0 --name typescript
+blood pkg add github:bloodhq/typescript@v0.1.0
 ```
 
 This adds the package to `package.blood` and records the exact commit in `package.lock`.
@@ -23,7 +23,7 @@ deps: [
     Dep {
         name: "typescript"
         source: .Git {
-            url: "https://github.com/benallfree/blood-typescript.git"
+            url: "https://github.com/bloodhq/typescript.git"
             tag: "v0.1.0"
         }
     }

@@ -2,7 +2,7 @@ Lock {
   deps: [
     LockedDep {
       name: "quickjs"
-      url: "https://github.com/benallfree/blood-quickjs.git"
+      url: "https://github.com/bloodhq/quickjs.git"
       version: "0.2.0"
       commit: "20db8a6990a80bd9ce12fd85a15c7bf7d581ded3"
       hash: "blake3:9f57ea6a780979c3a8c8304e44c040b8affb5cef053d0b70e2a89cba7937db35"
