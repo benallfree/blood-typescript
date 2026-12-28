@@ -1,13 +1,13 @@
 # typescript
 
-Turns TypeScript and JSX into JavaScript, as a package for Blood programs (Blood 0.0.25). It needs no capabilities and has no dependencies. Its tests use the QuickJS package, which projects that use this one don't fetch.
+Turns TypeScript and JSX into JavaScript, as a package for Blood programs (Blood 0.0.25). It needs no capabilities and has no dependencies. Its tests use the QuickJS package, which projects that use this one don't fetch. That package isn't published yet, and `package.blood` names it by a local path, so the tests don't run in a fresh clone.
 
 Every line of the output has the number it had in the source, so errors at run time name the right line without a source map. Code after a removed type stays in its column too, unless something had to be written before it in the line, as for an enum or JSX.
 
 ## Use
 
 ```blood
-Dep { name: "typescript", source: .Git { url: "file:///Volumes/Code/repos/blood-typescript", rev: "COMMIT" }, caps: [] }
+Dep { name: "typescript", source: .Git { url: "https://github.com/benallfree/blood-typescript.git", rev: "COMMIT" }, caps: [] }
 ```
 
 ```blood
@@ -54,8 +54,8 @@ If a program needs them, the standard ones (`accessor` and `context` objects) sh
 
 | Files | Differ |
 |---|---|
-| 10,779 `.ts`, `.mts` and `.cts` files from the repos on Ben's Mac, with their `node_modules` | 226 |
-| 334 `.tsx` files tracked in those repos | 0 |
+| 10,779 `.ts`, `.mts` and `.cts` files from the repositories on one Mac, with their `node_modules` | 226 |
+| 334 `.tsx` files tracked in those repositories | 0 |
 | 76 small JSX cases in `compare/jsx` | 0 |
 
 The BloodBase copy differed in 228 of the first group by the same measure, and in 11 of the last. The session that wrote it had counted 229.
@@ -110,3 +110,7 @@ The code comes from BloodBase, the Blood port of PocketOne: branch `bloodbase`, 
 - JSX: all 253 named characters instead of 27, elements after `if (…)`, `for (…)` and `while (…)`, types on components (`<List<string> />`), `<const T,>(…) =>`, spaces inside tags, and an error for a stray `>` or `}` in text.
 - JSX: deep nesting is an error. Before, it overflowed the stack and ended the program.
 - CommonJS: a module that declares its own `module`, `exports` or `require` gets another name for it. Before, the output of 9 files didn't parse.
+
+## License
+
+[MIT](LICENSE). [NOTICE](NOTICE) has the license of esbuild, whose error messages and list of named characters are used here.
