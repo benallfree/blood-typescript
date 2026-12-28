@@ -7,7 +7,16 @@ Every line of the output has the number it had in the source, so errors at run t
 ## Use
 
 ```blood
-Dep { name: "typescript", source: .Git { url: "https://github.com/benallfree/blood-typescript.git", rev: "COMMIT" }, caps: [] }
+deps: [
+    Dep {
+        name: "typescript"
+        source: .Git {
+            url: "https://github.com/benallfree/blood-typescript.git"
+            rev: "COMMIT"
+        }
+        caps: []
+    }
+]
 ```
 
 ```blood
@@ -23,8 +32,13 @@ let js = typescript.strip("let x: number = 1", "a.ts", .Module)?
 For `.tsx` and `.jsx`, call `typescript.jsx.calls` first and give its result to `strip`:
 
 ```blood
-let names = typescript.jsx.Names { element: "React.createElement", fragment: "React.Fragment" }
-let js = typescript.strip(typescript.jsx.calls(src, "a.tsx", names)?, "a.tsx", .Module)?
+let names = typescript.jsx.Names {
+    element: "React.createElement"
+    fragment: "React.Fragment"
+}
+
+let calls = typescript.jsx.calls(src, "a.tsx", names)?
+let js = typescript.strip(calls, "a.tsx", .Module)?
 ```
 
 Each element becomes `element(tag, props, ...children)`. The defaults, with `Names {}`, are `__h` and `__Fragment`. The caller has to provide the functions.
