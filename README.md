@@ -4,7 +4,19 @@ Turns TypeScript and JSX into JavaScript, as a package for Blood programs (Blood
 
 Every line of the output has the number it had in the source, so errors at run time name the right line without a source map. Code after a removed type stays in its column too, unless something had to be written before it in the line, as for an enum or JSX.
 
-## Use
+## Install
+
+### Command line
+
+```bash
+blood pkg add github:benallfree/blood-typescript@v0.1.0 --name typescript
+```
+
+This adds the package to `package.blood` and records the exact commit in `package.lock`.
+
+### By hand
+
+Add this to `package.blood`:
 
 ```blood
 deps: [
@@ -12,12 +24,15 @@ deps: [
         name: "typescript"
         source: .Git {
             url: "https://github.com/benallfree/blood-typescript.git"
-            rev: "COMMIT"
+            tag: "v0.1.0"
         }
-        caps: []
     }
 ]
 ```
+
+Then run `blood pkg lock`.
+
+## Use
 
 ```blood
 let js = typescript.strip("let x: number = 1", "a.ts", .Module)?
