@@ -99,20 +99,34 @@ node compare.mjs list.txt --show 10
 
 ## Speed
 
-One thread of an M1 Max, `--release`, the middle of 60 runs. Other programs kept the machine busy (load average about 70 on 10 cores), so an idle one will be faster.
+Measured on 2026-12-28 on an M1 Max against esbuild 0.28.2, called as a Go library so that starting a process and passing data don't count. Both turn text in memory into text in memory, 60 times per file. Other programs kept the machine busy (load average about 23 on 10 cores).
 
-| File | Lines | Time |
-|---|---|---|
-| zod `core/schemas.ts` | 4,317 | 1.4 ms |
-| onnxruntime `ort-generated.ts`, namespaces and enums | 3,866 | 0.9 ms |
-| hls.js `base-stream-controller.ts` | 1,817 | 0.4 ms |
-| ajv `codegen/index.ts` | 852 | 0.2 ms |
-| `@cloudflare/workers-types`, only types | 6,631 | 1.4 ms |
-| `Shrinking.tsx`, both steps | 1,342 | 0.7 ms |
-| `Titlebar/index.tsx`, both steps | 187 | 0.08 ms |
+"Middle" is the median run on one thread, from the middle one of three rounds. "Fastest" is the shortest run of all, and for esbuild also of rounds with all cores and with Go's garbage collector off. Times are in milliseconds.
+
+| File | Lines | Middle | esbuild, middle | Fastest | esbuild, fastest |
+|---|---|---|---|---|---|
+| zod `core/schemas.ts` | 4,317 | 1.0 | 5.0 | 0.95 | 2.9 |
+| onnxruntime `ort-generated.ts`, namespaces and enums | 3,866 | 0.81 | 6.4 | 0.77 | 3.7 |
+| hls.js `base-stream-controller.ts` | 1,817 | 0.42 | 3.2 | 0.39 | 1.7 |
+| ajv `codegen/index.ts` | 852 | 0.21 | 2.3 | 0.19 | 1.0 |
+| `@cloudflare/workers-types`, only types | 6,631 | 1.4 | 2.1 | 1.28 | 1.37 |
+| `Shrinking.tsx`, both steps | 1,342 | 0.62 | 3.1 | 0.58 | 1.6 |
+| `Titlebar/index.tsx`, both steps | 187 | 0.08 | 0.43 | 0.07 | 0.28 |
+
+esbuild does more work: it builds a syntax tree and prints the whole file again from it, while this package copies the source and changes parts of it. esbuild can also work on several files at once, which this doesn't measure.
+
+To repeat it, with Go installed and after `./build.sh`:
+
+```bash
+cd compare/esbuild-speed && go build -o ../build/esbuild-speed .
+```
 
 ```bash
 compare/build/runner speed list.txt
+```
+
+```bash
+GOMAXPROCS=1 compare/build/esbuild-speed list.txt
 ```
 
 ## Source
