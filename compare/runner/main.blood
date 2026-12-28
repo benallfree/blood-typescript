@@ -2,12 +2,23 @@ namespace compare
 
 /// `runner <esm|cjs|script> <list>`: turns each file named in `list`, one per line, into JavaScript. Files that end in x go
 /// through JSX first. Writes `ok|bad <microseconds> <bytes>`, a line break and the bytes for each.
+/// `runner speed <list>` times 60 runs of each file. `runner times <file> <count>` turns one file `count` times, for
+/// measuring the memory of the process.
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         try {
             let args = std.os.args()
             if args[0] == "speed" {
                 for path in std.sys.Fs.read_text(args[1])?.lines() { timed(path, std.sys.Fs.read_text(path)?)? }
+                return 0
+            }
+            if args[0] == "times" {
+                let src = std.sys.Fs.read_text(args[1])?
+                let size: u64 = 0
+                for _ in 0..std.num.parse_u64(args[2])? {
+                    size += if (try turned(src, args[1].ends_with("x"), .Module)) is .Ok(code) { code.len() } else { 0 }
+                }
+                std.sys.Stdio.write_out("$size\n")?
                 return 0
             }
             let format: typescript.Format = match args[0] {

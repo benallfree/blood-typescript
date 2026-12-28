@@ -97,36 +97,61 @@ cd compare && npm install && ./build.sh
 node compare.mjs list.txt --show 10
 ```
 
-## Speed
+## Speed and memory
 
-Measured on 2026-12-28 on an M1 Max against esbuild 0.28.2, called as a Go library so that starting a process and passing data don't count. Both turn text in memory into text in memory, 60 times per file. Other programs kept the machine busy (load average about 23 on 10 cores).
+Measured on 2026-12-28 on an M1 Max against esbuild 0.28.2, which was called as a Go library so that passing data between processes doesn't count. Other programs kept the machine busy (load average 41 on 10 cores).
 
-"Middle" is the median run on one thread, from the middle one of three rounds. "Fastest" is the shortest run of all, and for esbuild also of rounds with all cores and with Go's garbage collector off. Times are in milliseconds.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="compare/charts/speed-dark.svg">
+  <img src="compare/charts/speed-light.svg" alt="Bar chart of the time per file. This package takes 0.08 to 1.3 ms, esbuild 0.45 to 6.1 ms. The table below has the numbers.">
+</picture>
 
-| File | Lines | Middle | esbuild, middle | Fastest | esbuild, fastest |
-|---|---|---|---|---|---|
-| zod `core/schemas.ts` | 4,317 | 1.0 | 5.0 | 0.95 | 2.9 |
-| onnxruntime `ort-generated.ts`, namespaces and enums | 3,866 | 0.81 | 6.4 | 0.77 | 3.7 |
-| hls.js `base-stream-controller.ts` | 1,817 | 0.42 | 3.2 | 0.39 | 1.7 |
-| ajv `codegen/index.ts` | 852 | 0.21 | 2.3 | 0.19 | 1.0 |
-| `@cloudflare/workers-types`, only types | 6,631 | 1.4 | 2.1 | 1.28 | 1.37 |
-| `Shrinking.tsx`, both steps | 1,342 | 0.62 | 3.1 | 0.58 | 1.6 |
-| `Titlebar/index.tsx`, both steps | 187 | 0.08 | 0.43 | 0.07 | 0.28 |
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="compare/charts/memory-dark.svg">
+  <img src="compare/charts/memory-light.svg" alt="Bar chart of the peak memory per file. This package takes 1.4 to 2.9 MB, esbuild 5.7 to 9.9 MB. The table below has the numbers.">
+</picture>
+
+The memory is the peak of a small program that reads one file and turns it into JavaScript once. Before it starts on the file, that program takes 1.2 to 1.4 MB with this package and 4.0 to 4.5 MB with esbuild, most of which is Go's runtime.
 
 esbuild does more work: it builds a syntax tree and prints the whole file again from it, while this package copies the source and changes parts of it. esbuild can also work on several files at once, which this doesn't measure.
 
-To repeat it, with Go installed and after `./build.sh`:
+<details>
+<summary>All numbers</summary>
+
+Time in milliseconds. The median is the middle one of five rounds with 60 runs each, on one thread. The fastest is the shortest run of all, and for esbuild also of rounds with all cores and with Go's garbage collector off.
+
+| File | Lines | Median | esbuild | Fastest | esbuild |
+|---|---|---|---|---|---|
+| zod `core/schemas.ts` | 4,317 | 1.0 | 4.8 | 0.95 | 2.67 |
+| onnxruntime-web `ort-generated.ts`, namespaces and enums | 3,866 | 0.82 | 6.1 | 0.77 | 3.41 |
+| hls.js `base-stream-controller.ts` | 1,817 | 0.41 | 3.2 | 0.39 | 1.58 |
+| ajv `codegen/index.ts` | 852 | 0.20 | 2.1 | 0.19 | 0.98 |
+| `@cloudflare/workers-types`, only types | 6,631 | 1.3 | 1.9 | 1.27 | 1.37 |
+| `Shrinking.tsx`, both steps | 1,342 | 0.61 | 3.0 | 0.58 | 1.56 |
+| `Titlebar/index.tsx`, both steps | 187 | 0.08 | 0.45 | 0.07 | 0.29 |
+
+Peak memory of the process in MB, as macOS counts it (`peak memory footprint`), the middle one of five runs. esbuild uses one thread.
+
+| File | File only read | esbuild | Turned once | esbuild | 60 times | esbuild |
+|---|---|---|---|---|---|---|
+| zod `core/schemas.ts` | 1.3 | 4.3 | 2.5 | 8.1 | 3.7 | 12.5 |
+| onnxruntime-web `ort-generated.ts` | 1.3 | 4.3 | 2.5 | 9.9 | 3.6 | 16.1 |
+| hls.js `base-stream-controller.ts` | 1.2 | 4.1 | 2.0 | 6.9 | 2.8 | 12.6 |
+| ajv `codegen/index.ts` | 1.2 | 4.0 | 1.6 | 6.6 | 1.9 | 12.1 |
+| `@cloudflare/workers-types` | 1.4 | 4.5 | 2.9 | 6.5 | 4.8 | 10.4 |
+| `Shrinking.tsx` | 1.2 | 4.1 | 2.0 | 6.9 | 2.8 | 10.5 |
+| `Titlebar/index.tsx` | 1.2 | 4.0 | 1.4 | 5.7 | 1.4 | 10.8 |
+
+</details>
+
+To repeat it on macOS, with Go installed and after `./build.sh`. The second command also draws the graphs again:
 
 ```bash
 cd compare/esbuild-speed && go build -o ../build/esbuild-speed .
 ```
 
 ```bash
-compare/build/runner speed list.txt
-```
-
-```bash
-GOMAXPROCS=1 compare/build/esbuild-speed list.txt
+node compare/bench.mjs list.txt
 ```
 
 ## Source
