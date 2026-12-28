@@ -1,0 +1,452 @@
+namespace typescript
+
+// What is expected here was compared with esbuild's: the errors are its own, the values are what its output gives in
+// Node. One differs: assigning to a variable that another part of a merged namespace exports works here.
+
+priv fn text_of_strip(src: str, format: Format) -> str { strip(src, "a.ts", format) catch { Bad { message, .. } => "fails: $message" } }
+
+/// Without the spaces at the ends of lines.
+priv fn trimmed(text: str) -> str {
+    let out: Vec<str> = []
+    for line in text.split("\n") {
+        let end = line.len()
+        while end > 0 && line.byte(end - 1) == ' ' { end -= 1 }
+        out.push(line[0..end].clone())
+    }
+    std.text.join(out, "\n")
+}
+
+priv fn all_become(pairs: [(str, str)], format: Format) needs { std.sys.Stdio } {
+    for (src, wanted) in pairs {
+        let got = trimmed(text_of_strip(src, format))
+        if got != wanted { std.sys.Stdio.eprintln("$src\n$got\nexpected\n$wanted") }
+        assert got == wanted
+    }
+}
+
+const PRELUDE: str = "var L = []; var show = (k, v) => typeof v === \"function\" ? \"fn\" : v === undefined ? \"undefined\" : typeof v === \"number\" && !(v - v === 0) ? \"\" + v : typeof v === \"symbol\" ? \"symbol\" : v; var log = (...a) => { L.push(a.map(x => JSON.stringify(x, show)).join(\" \")) }; var n = 1; var esm = { a: \"A\", default: \"D\", \"x y\": \"XY\", f() { return this === undefined || this === globalThis }, o: { f() { return \"of\" } }, inc() { n++ } }; Object.defineProperty(esm, \"__esModule\", { value: true }); Object.defineProperty(esm, \"n\", { get: () => n, enumerable: true }); var mods = { esm, cjs: { k: \"K\", g() { return 1 } }, side: {} }; var require = m => { if (!(m in mods)) throw new Error(\"no module \" + m); L.push(\"requires \" + m); return mods[m] }; function run(f) { const module = { exports: {} }; L = []; try { f.call(undefined, module.exports, require, module) } catch (e) { L.push(String(e)) } const e = module.exports, all = Object.keys(e).sort().map(k => k + \"=\" + JSON.stringify(e[k], show)); if (e.__esModule) all.unshift(\"esm\"); return L.concat(all.length ? [\"exports \" + all.join(\" \")] : []).join(\"\\n\") }"
+
+/// What a module logs and exports, or how it fails, in QuickJS.
+priv fn outcome(src: str, format: Format) -> str {
+    let code = strip(src, "a.ts", format) catch { Bad { message, .. } => return "fails: $message" }
+    provide { js.Host.Null } {
+        let cx = js.js_new_engine(js.Limits {})
+        try {
+            let _ = js.js_eval(mut cx, PRELUDE, "prelude.js", 0)?
+            let v = js.js_eval(mut cx, "run(function (exports, require, module) {$code\n})", "a.ts", 0)?
+            js.js_to_text(mut cx, v)?
+        } catch {
+            _ => {
+                let e = js.js_take_error(mut cx)
+                "threw ${js.js_error_text(mut cx, e)}"
+            }
+        }
+    }
+}
+
+priv fn all_give(pairs: [(str, str)], format: Format) needs { std.sys.Stdio } {
+    for (src, wanted) in pairs {
+        let got = outcome(src, format)
+        if got != wanted { std.sys.Stdio.eprintln("$src\n$got\nexpected\n$wanted") }
+        assert got == wanted
+    }
+}
+
+test "imports and exports" {
+    provide { std.sys.Host } {
+        all_become([
+            ("import {A} from \"x\"; let q: A", "                     let q"),
+            ("import {A} from \"x\"; A()", "import {A} from \"x\"; A()"),
+            ("import {} from \"x\"; import \"y\"; import type Z from \"z\"; import {type Q} from \"q\"; import * as ns from \"ns\"; import d, {e} from \"f\"; e", "                    import \"y\";                                                                             import    {e} from \"f\"; e"),
+            ("import d, {e} from \"f\"; d", "import d, { } from \"f\"; d"),
+            ("import d, * as e from \"f\"; d", "import d         from \"f\"; d"),
+            ("import d, * as e from \"f\"; e", "import    * as e from \"f\"; e"),
+            ("import {a, b, c} from \"f\"; b", "import {   b,  } from \"f\"; b"),
+            ("import {a as b, type c, d as e, \"x y\" as f} from \"f\"; b; f", "import {a as b,                 \"x y\" as f} from \"f\"; b; f"),
+            ("import {x} from \"x\"; function f(x){return x}", "                     function f(x){return x}"),
+            ("import {x} from \"x\"; let q: typeof x", "                     let q"),
+            ("import {x} from \"x\"; ((x) => x)(1); { let x = 1; x } for (const x of y) x; try {} catch (x) { x } (function x() { x }); class Q { x = 1; m(x) { x } }", "                     ((x) => x)(1); { let x = 1; x } for (const x of y) x; try {} catch (x) { x } (function x() { x }); class Q { x = 1; m(x) { x } }"),
+            ("import {x} from \"x\"; f({x})", "import {x} from \"x\"; f({x})"),
+            ("import {x} from \"x\"; f({x: 1}); y.x", "                     f({x: 1}); y.x"),
+            ("import {x} from \"x\"; const {y = x} = z", "import {x} from \"x\"; const {y = x} = z"),
+            ("import {x} from \"x\"; const {x: y} = z; (({x}) => x); (([x]) => x); ((x = 1) => x); ((...x) => x); async (x) => x; async x => x", "                     const {x: y} = z; (({x}) => x); (([x]) => x); ((x = 1) => x); ((...x) => x); async (x) => x; async x => x"),
+            ("import {x} from \"x\"; export {x}", "import {x} from \"x\"; export {x}"),
+            ("import {x} from \"x\"; export {x as z}", "import {x} from \"x\"; export {x as z}"),
+            ("import {x, y} from \"x\"; export type {x}; export default y", "import {   y} from \"x\";                  export default y"),
+            ("export {type A, B} from \"z\"; export type {Q} from \"z\"; export * from \"k\"; export * as r from \"k\"; export type * from \"l\"", "export {        B} from \"z\";                           export * from \"k\"; export * as r from \"k\";"),
+            ("export {} from \"x\"; export {type T} from \"y\"", ""),
+            ("interface T {} export {T}; export default T", "               export { };"),
+            ("type T=1; export {T as Q}", "          export {      }"),
+            ("interface T {} let U; export {T, U}", "               let U; export {   U}"),
+            ("export default interface Foo {}", ""),
+            ("export default abstract class {}", "export default          class {}"),
+            ("export default abstract class Foo { abstract x; y = 1 }", "export default          class Foo {             y = 1 }"),
+            ("export default function f(a): void; export default function f(a, b?) {}", "                                    export default function f(a, b ) {}"),
+            ("export default function (a: number): void {}", "export default function (a        )       {}"),
+            ("export default class<T> extends A<T> implements B {}", "export default class    extends A                 {}"),
+            ("export default async () => <any>1", "export default async () =>      1"),
+            ("export default <T>{a: 1}", "export default (  {a: 1})"),
+            ("export abstract class A {}", "export          class A {}"),
+            ("export function f(a): 1; export function f(a) {}", "                         export function f(a) {}"),
+            ("export declare const x: 1; export as namespace Foo; export interface X {}; export type Q<T> = T | 1; export const y: X = 1", "                                                                         ;                           export const y    = 1"),
+            ("export const {a, b: [c]}: any = q, d = 1; export let z: number; export var {...r} = q", "export const {a, b: [c]}      = q, d = 1; export let z        ; export var {...r} = q"),
+            ("import A = B.C; A()", "const  A = B.C; A()"),
+            ("import A = B.C; let z: A", "                let z"),
+            ("import a = require(\"b\"); a()", "const  a = require(\"b\"); a()"),
+            ("import a = require(\"b\"); let z: a", "const  a = require(\"b\"); let z"),
+            ("import {Q} from \"x\"; import Z = Q.R; import W = Z.K; new W", "import {Q} from \"x\"; const  Z = Q.R; const  W = Z.K; new W"),
+            ("import {Q} from \"x\"; import Z = Q.R; import W = Z.K", "import {Q} from \"x\";"),
+            ("declare module \"x\" { export const a: 1; export default a; import x from \"y\" } declare global { interface Window {} var q } declare namespace X.Y { let a; } declare function f(a): void; declare class Q { a: 1; b(): void; constructor(x) } declare const z: 1, y: 2\ndeclare enum E {A}\ndeclare let q\n(foo)()", "\n;\n\n(foo)()"),
+            ("type A = { readonly [K in keyof T as `x$${K}`]+?: T[K] }; type B = T extends (infer U extends string)[] ? U : never; type C = [a: string, b?: number, ...c: any[]]; type D = typeof import(\"x\").y; type E = `a$${string}b`; type F = unique symbol; type G = asserts; type H = A[\"b\"][number][]; type I = | A | B; type J = -1 | 1n | true | null | void | undefined | this; type K = (A | B)[]; type L = keyof typeof x; type M = readonly string[]; type N = T extends U ? X extends Y ? 1 : 2 : 3; type O = {}; type P = <T>(x: T) => T; type Q = (new () => X) | Y; type R = typeof x.y<string>; type S = import(\"a\", {with: {\"resolution-mode\": \"import\"}}).B<C>", ""),
+            ("export = 5", "export default 5"),
+            ("var v = import.meta.url, w = import(\"x\"), z = import(\"x\", {with: {type: \"json\"}}); import y from \"x\" with {type: \"json\"}; y; export * from \"z\" with {type: \"json\"}", "var v = import.meta.url, w = import(\"x\"), z = import(\"x\", {with: {type: \"json\"}}); import y from \"x\" with {type: \"json\"}; y; export * from \"z\" with {type: \"json\"}"),
+            ("export type A = B\nexport type { C }\nexport const x = 1", "\n;\nexport const x = 1"),
+            ("let x = y\nimport type Q from \"q\"\n(z)", "let x = y\n;\n(z)"),
+            ("import type from \"x\"; type; import {type} from \"y\"", "import type from \"x\"; type;"),
+            ("import {type as as} from \"y\"; as; import {type as x} from \"z\"; x; import {type as as as} from \"z\"", "import {type as as} from \"y\"; as; import {type as x} from \"z\"; x;"),
+            ("import { a } from \"a\"; import b = a.c; export { b }", "import { a } from \"a\"; const  b = a.c; export { b }"),
+            ("import { a } from \"a\"; class X { m() { return typeof a } n: a = 1 }", "import { a } from \"a\"; class X { m() { return typeof a } n    = 1 }"),
+            ("import { a } from \"a\"; export import c = a.b", "import { a } from \"a\"; export const  c = a.b")
+        ], .Module)
+    }
+}
+
+test "enums and namespaces" {
+    provide { std.sys.Host } {
+        all_become([
+            ("let type = 1, as = 2, of = 3, declare = 4, namespace = 5, module = 6, abstract = 7, async = 8, get = 9, interface_ = 1; type = as; declare\nfoo; type\nbar; namespace\nFoo\n{}; abstract\nclass X {}; async\nfunction f(){}; as as as; type as any; of(1); async(1); async<T>(1); get.x; let satisfies = as satisfies as", "let type = 1, as = 2, of = 3, declare = 4, namespace = 5, module = 6, abstract = 7, async = 8, get = 9, interface_ = 1; type = as; declare\nfoo; type\nbar; namespace\nFoo\n{}; abstract\nclass X {}; async\nfunction f(){}; as      ; type       ; of(1); async(1); async   (1); get.x; let satisfies = as"),
+            ("const enum Q { A }; f(Q.A)", "var Q = ((Q2) => { Q2[Q2[\"A\"] = 0] = \"A\";  return Q2; })(Q || {});; f(0  )"),
+            ("a.type; a.namespace.enum; a.interface(); ({type: 1, enum: 2}).type; a?.default; a.if.else", "a.type; a.namespace.enum; a.interface(); ({type: 1, enum: 2}).type; a?.default; a.if.else")
+        ], .Module)
+    }
+}
+
+test "classes" {
+    provide { std.sys.Host } {
+        all_become([
+            ("abstract class A { abstract x: number; abstract m(): void; private static override readonly q?: string = \"a\"; [k: string]: any; get a(): number { return 1 } \"s\"!: number; static async *g<T>(this: A, x?: T): any {} }", "         class A {                                                 static                   q          = \"a\";                   get a()         { return 1 } \"s\"         ; static async *g   (         x    )      {} }"),
+            ("class A { constructor(public x) { \"a\"; foo } }", "class A { x; constructor(       x) { this.x = x; \"a\"; foo } }"),
+            ("class A extends B { constructor(public x) { if (a) super(); else super(1); } }", "class A extends B { x; constructor(       x) { var __super = (...args) => { super(...args); this.x = x; return this; }; if (a) __super(); else __super(1); } }"),
+            ("class A extends B { constructor(public x) { const r = super(); y } }", "class A extends B { x; constructor(       x) { var __super = (...args) => { super(...args); this.x = x; return this; }; const r = __super(); y } }"),
+            ("class A extends B { constructor(public x) { super()\n y } }", "class A extends B { x; constructor(       x) { super(); this.x = x;\n y } }"),
+            ("class A extends B { constructor(public x) { let q = () => super(); q(); } }", "class A extends B { x; constructor(       x) { var __super = (...args) => { super(...args); this.x = x; return this; }; let q = () => __super(); q(); } }"),
+            ("class A extends B { constructor(public x) { } }", "class A extends B { x; constructor(       x) { this.x = x; } }"),
+            ("class A { a: string; b?: number; declare c: number; static s: string; #p: number = 1; constructor(protected k?: string) { k } }", "class A { k; a        ; b         ;                    static s        ; #p         = 1; constructor(          k         ) { this.k = k; k } }"),
+            ("class A<const T, in out U> { x: T\n[\"y\"]: U\nget: 1\nfoo(){}\npublic [\"z\"] = 1\nprivate *g(){}\nstatic: 1\nreadonly\nq\ndeclare: 1\nstatic public abstract\nstatic static = 1\nconstructor(readonly a, override b) }", "class A                    { x;\n[\"y\"];\nget;\nfoo(){}\n       [\"z\"] = 1\n;       *g(){}\nstatic;\n;\nq\ndeclare;\nstatic        abstract\nstatic static = 1\n;                                   }"),
+            ("class A { a = {}\nabstract foo(): void\n[\"x\"] = 1\ndeclare z: 1\n*g(){} }", "class A { a = {}\n;\n[\"x\"] = 1\n;\n*g(){} }"),
+            ("class A { get x() { return 1 } set x(v: number) {} get = 1; set; async; static async; static; async async(){} get get(){return 1} static static(){} }", "class A { get x() { return 1 } set x(v        ) {} get = 1; set; async; static async; static; async async(){} get get(){return 1} static static(){} }"),
+            ("class A { accessor q = 1; static accessor z: number = 2 }", "class A { get q() { return this.#_accessor_q; } set q(_) { this.#_accessor_q = _; } #_accessor_q = 1; static get z() { return this.#_accessor_z; } static set z(_) { this.#_accessor_z = _; } static #_accessor_z         = 2 }"),
+            ("class A { static { this.x = 1; } #a = 1; #b() { return #a in this && this.#a } static #c; has(o) { return #a in o } }", "class A { static { this.x = 1; } #a = 1; #b() { return #a in this && this.#a } static #c; has(o) { return #a in o } }"),
+            ("let a = function <T>(x: T) {}, b = class<T> extends C<T> implements D, E<F> { }, c = class Q implements R {}, d = class implements R {}, e = async function* <T>() {}", "let a = function    (x   ) {}, b = class    extends C                       { }, c = class Q              {}, d = class              {}, e = async function*    () {}"),
+            ("class A { private x; protected y = 1; public z() {} readonly w: 1 = 1; private async a() {} public static async *b() {} override c() {} private get d() { return 1 } public static readonly e = 2; static readonly = 3; private = 4; readonly; declare; public(){} static override }", "class A {         x;           y = 1;        z() {}          w    = 1;         async a() {}        static async *b() {}          c() {}         get d() { return 1 }        static          e = 2; static readonly = 3; private = 4; readonly; declare; public(){} static override }"),
+            ("class A { foo?(): void; foo?() {} \"bar\"?(): void; [baz]?: 1; 1: 2; #x?: 1; constructor(); constructor(a?) {} }", "class A {               foo () {}                 [baz]    ; 1   ; #x    ;                constructor(a ) {} }"),
+            ("class A { static x = 1; static y: number; static \"z\" = 1 } let { x = 1 as any, ...y } = z", "class A { static x = 1; static y        ; static \"z\" = 1 } let { x = 1       , ...y } = z"),
+            ("function f(a, b,) {} f(a, b,); [a, b,]; ({a, b,}); (a, b,) => a; type A<B,> = [C,]; class X<T,> {}", "function f(a, b,) {} f(a, b,); [a, b,]; ({a, b,}); (a, b,) => a;                    class X     {}"),
+            ("var x = function () { } as any, y = class { } as any, z = (() => { }) as any", "var x = function () { }       , y = class { }       , z = (() => { })"),
+            ("abstract class A { private constructor(); protected abstract get x(): number; abstract set x(v); abstract readonly y: number; abstract z?: 1 }", "         class A {                                                                                                                           }"),
+            ("class A extends (B as any)<T> {} class C extends D.E<F>.G {} class H extends (I) {} class J extends f<K>(1) {}", "class A extends (B       )    {} class C extends D.E   .G {} class H extends (I) {} class J extends f   (1) {}"),
+            ("function a(): { b: 1 } { return { b: 1 } } function c(): d is e { } function g(): asserts this { } class Z { h(): this is i { } }", "function a()           { return { b: 1 } } function c()         { } function g()               { } class Z { h()            { } }"),
+            ("x = <any>y.z(); x = <any>function () { }; x = <any>class { }; <any>x; (<any>x).y; +<any>x; <any>+x; <A><B>x; typeof <any>x", "x =      y.z(); x =      function () { }; x =      class { };      x; (     x).y; +     x;      +x;       x; typeof      x")
+        ], .Module)
+    }
+}
+
+test "types in statements and expressions" {
+    provide { std.sys.Host } {
+        all_become([
+            ("let x: number = <any>y; const f = <T,>(x: T) => x; f<string>(\"a\"); new Map<string, number>; a < b > (c); f<string>`x`; a?.<T>(x); a<b>c", "let x         =      y; const f =     (x   ) => x; f        (\"a\"); new Map                ; a       (c); f        `x`; a?.   (x); a<b>c"),
+            ("a + b as T * c; -x as T ** 2; a ?? b as T; () => <T>{a: 1}; (x as any) = 5; x! = 5; x!.y!++; (<any>x) = 1; for (const a of <T>b) ; a?.b!.c; (a?.b)!.c; (a?.b!).c", "(a + b)      * c; (-x)      ** 2; a ?? b     ; () => (  {a: 1}); (x       ) = 5; x  = 5; x .y ++; (     x) = 1; for (const a of    b) ; a?.b .c; (a?.b) .c; (a?.b ).c"),
+            ("let f = (a?: number, {b}: {b: 1} = c, ...r: any[]): a is string => a; let g = async <T>(x: T): Promise<T> => x; let h = function(this: X, a) {}", "let f = (a         , {b}         = c, ...r       )              => a; let g = async    (x   )             => x; let h = function(         a) {}"),
+            ("a = b as T\n(c)", "a = b ;\n(c)"),
+            ("let x = y satisfies T\n[1].z", "let x = y ;\n[1].z"),
+            ("function f<T>(x: T): asserts x is string; function f(x) {}", "                                          function f(x) {}"),
+            ("a<b>\n(c)", "a\n(c)"),
+            ("a<b>\nc", "a;\nc"),
+            ("f(a < b, c > d); if (a < b && c > d) {} f(a < b, c > (d))", "f(a < b, c > d); if (a < b && c > d) {} f(a          (d))"),
+            ("type\nX = 1", "type\nX = 1"),
+            ("for (const x: number of y); for (let i: number = 0, j; i < 1; i++); for (x in y); for (var x in y); for (let [a, b] of c); for (const k in <any>o); for (let of of of); for (async of => 1;;); for (let = 1;;) break", "for (const x         of y); for (let i         = 0, j; i < 1; i++); for (x in y); for (var x in y); for (let [a, b] of c); for (const k in      o); for (let of of of); for (async of => 1;;); for (let = 1;;) break"),
+            ("label: for (;;) { continue label } a: b: c: while (1) break a", "label: for (;;) { continue label } a: b: c: while (1) break a"),
+            ("a = b\n/c/g.d", "a = b\n/c/g.d"),
+            ("a = b / c / d; x = /[/]\\/(?<a>x)/giu.test(y); if (x) /re/.exec(y); ({}) / 1; x++ / 2; (a) / 2; a[1] / 2; return_ / 3", "a = b / c / d; x = /[/]\\/(?<a>x)/giu.test(y); if (x) /re/.exec(y); ({}) / 1; x++ / 2; (a) / 2; a[1] / 2; return_ / 3"),
+            ("`a$${b as any}c$${`d$${<T>e}`}f`; tag`x$${y!}`; `$${{a: 1}.a}`; `\\`$${1}\\$${}`", "`a$${b       }c$${`d$${   e}`}f`; tag`x$${y }`; `$${{a: 1}.a}`; `\\`$${1}\\$${}`"),
+            ("x = {a, b, c() {}, get d() { return 1 }, set d(v: number) {}, async e() {}, *f() {}, async *g<T>(x: T) {}, [h]: 1, \"i\": 2, 3: 4, ...j, get: 1, set, async, async: 1, get get() { return 1 }, await: 1, new: 2, if() {}}", "x = {a, b, c() {}, get d() { return 1 }, set d(v        ) {}, async e() {}, *f() {}, async *g   (x   ) {}, [h]: 1, \"i\": 2, 3: 4, ...j, get: 1, set, async, async: 1, get get() { return 1 }, await: 1, new: 2, if() {}}"),
+            ("({a, b: [c, d = 1], ...e} = f); [a, b.c, ...d] = e; ({a = 1} = b); [a = 1, , b] = c", "({a, b: [c, d = 1], ...e} = f); [a, b.c, ...d] = e; ({a = 1} = b); [a = 1, , b] = c"),
+            ("x = 1_000n + 0x1F + 0b11 + 0o17 + .5 + 5. + 1e10 + 1.5e-3; 1..toString(); 1.0.toFixed()", "x = 1_000n + 0x1F + 0b11 + 0o17 + .5 + 5. + 1e10 + 1.5e-3; 1..toString(); 1.0.toFixed()"),
+            ("a ||= b; a &&= c; a ??= d; a **= 2; a >>>= 1; a <<= 1; a >>= 2; a = b ? c : d ? e : f; a ?? b; a?.b?.[c]?.(d); a?.5:1", "a ||= b; a &&= c; a ??= d; a **= 2; a >>>= 1; a <<= 1; a >>= 2; a = b ? c : d ? e : f; a ?? b; a?.b?.[c]?.(d); a?.5:1"),
+            ("new Foo; new Foo(); new foo.Bar<T>(1); new (foo())(); new new X()(); function F() { new.target } new Foo<T>; new Foo!()", "new Foo; new Foo(); new foo.Bar   (1); new (foo())(); new new X()(); function F() { new.target } new Foo   ; new Foo ()"),
+            ("async function f() { await x; for await (const y of z) {} await using q = r; await (async () => {})() } function* g() { yield; yield* a; const x = yield b; yield\nc }", "async function f() { await x; for await (const y of z) {} await using q = r; await (async () => {})() } function* g() { yield; yield* a; const x = yield b; yield\nc }"),
+            ("if (a) b; else if (c) d; else e; do x; while (y) z; do { } while (1); switch (a) { case 1: case b as any: let q: T = 1; break; default: c } try { } catch { } finally { } throw new Error(\"x\")", "if (a) b; else if (c) d; else e; do x; while (y) z; do { } while (1); switch (a) { case 1: case b       : let q    = 1; break; default: c } try { } catch { } finally { } throw new Error(\"x\")"),
+            ("if (a) { type X = 1 } else { interface Y {} } function f() { type Q = 1; interface Z {}\nreturn 1 }", "if (a) {            } else {                } function f() {\nreturn 1 }"),
+            ("let a: () => void, b: new () => X, c: abstract new (...a: any[]) => X, d: (a: string, b?: number) => a is string, e: {a: 1, b?: 2; c(): void; new (x): y; (z): w; readonly d: 1; get e(): 1; set e(v); [k: string]: any; -readonly [K in T]-?: U; }", "let a            , b             , c                                 , d                                        , e"),
+            ("let x: Array<Array<number>>= 1, y: Map<string, Array<Set<number>>> = 2, z = <Array<Array<T>>>q; f<Array<Array<T>>>(1); let w: A<B>=1", "let x                      = 1, y                                  = 2, z =                  q; f                 (1); let w      =1"),
+            ("function f(this: Foo) {} function g(this: Foo, a) {} function h(a: number, ...b: string[]): void {} function i({a, b}: {a: 1, b: 2}, [c]: [1] = [1]) {} function j(a?, b?: 1, c = 1 as T) {}", "function f(         ) {} function g(           a) {} function h(a        , ...b          )       {} function i({a, b}              , [c]      = [1]) {} function j(a , b    , c = 1     ) {}"),
+            ("let f = (x): x is string => true, g = (a, b) => ({a, b}), h = async x => x, i = async (x, y) => { await x }, j = <T extends U = V>(x: T) => x, k = () => {}, l = ({a, b: {c}}, [d, ...e]) => a, m = (a = 1, {b} = {}) => b, n = (a: number): number => a", "let f = (x)              => true, g = (a, b) => ({a, b}), h = async x => x, i = async (x, y) => { await x }, j =                  (x   ) => x, k = () => {}, l = ({a, b: {c}}, [d, ...e]) => a, m = (a = 1, {b} = {}) => b, n = (a        )         => a"),
+            ("let f = (a): \n T => a", "let f = (a\n ) => a"),
+            ("let f = (a\n): { x: 1,\n y: 2 } => a; f()", "let f = (a\n\n      ) => a; f()"),
+            ("let f = async <T\n>(x: T) => x; function g() { return <T\n>(x: T) => x }", "let f = async (\n  x   ) => x; function g() { return (\n  x   ) => x }"),
+            ("function g() { return <T\n>x } function h() { return <{\na: 1}>{a: 1} }", "function g() { return (\n x) } function h() { return (\n      {a: 1}) }"),
+            ("x = a as const; x = <const>[\"a\"]; x = {a: 1} as const satisfies T; x = a as any as T; x = a! + b!; x = a!; x = !a!; x = a![0]!(1)!.b; x = (a as any).b; x = a as any || b; x = a < (b as any); x = a as any < b; x = typeof a as T; x = (await_ as T)", "x = a         ; x =        [\"a\"]; x = {a: 1}                     ; x = a            ; x = a  + b ; x = a ; x = !a ; x = a [0] (1) .b; x = (a       ).b; x = a        || b; x = a < (b       ); x = a        < b; x = typeof a     ; x = (await_     )"),
+            ("let x!: number; let y!: T, z", "let x         ; let y    , z"),
+            ("try { } catch (e: unknown) { }", "try { } catch (e         ) { }"),
+            ("using x = y", "using x = y"),
+            ("\"use strict\"; let x: 1", "\"use strict\"; let x"),
+            ("function f() { \"use strict\"; let x: 1 }", "function f() { \"use strict\"; let x    }"),
+            ("if (x) y as T\nelse z", "if (x) y ;\nelse z"),
+            ("a = b\n++c; a\n++\nb; x\n!y", "a = b\n++c; a\n++\nb; x\n!y"),
+            ("var \\u0061bc = 1, ünïcode = 2, 变量: number = 3; let s: \"日本\" = \"日本\", t = \"😀\" as \"😀\"", "var \\u0061bc = 1, ünïcode = 2, 变量         = 3; let s       = \"日本\", t = \"😀\""),
+            ("let x = a as T // comment\n(b)", "let x = a ;    // comment\n(b)"),
+            ("let x: /* a \n b */ number /* c */ = /* d */ 1", "let x\n             /* c */ = /* d */ 1"),
+            ("let {a, b}: {a: 1, b: 2} = c, [d]: [1] = e", "let {a, b}               = c, [d]      = e"),
+            ("f(...a as any, b!, <T>c); [...a as any, b!]; ({...a as any, b: c!, d: <T>e, [f as any]: 1})", "f(...a       , b ,    c); [...a       , b ]; ({...a       , b: c , d:    e, [f       ]: 1})"),
+            ("a = (b, c) as any; a = (b as any, c); delete (a as any).b; void (0 as any); a = ((b)); a = ((b as any)); ((a) as any) = 1", "a = (b, c)       ; a = (b       , c); delete (a       ).b; void (0       ); a = ((b)); a = ((b       )); ((a)       ) = 1"),
+            ("var a = b ? { c: 1 } : { d: 2 }, e = b ? [c] : [d], f = b ? (c, d) : e, g = b ? function () {} : () => {}, h = b ? (c) : (d)", "var a = b ? { c: 1 } : { d: 2 }, e = b ? [c] : [d], f = b ? (c, d) : e, g = b ? function () {} : () => {}, h = b ? (c) : (d)"),
+            ("let x = y\ntype A = 1\n[1, 2].z", "let x = y\n;\n[1, 2].z"),
+            ("let x = y\ndeclare const q: 1\n(z)", "let x = y\n;\n(z)"),
+            ("let x = y\ninterface Q {}\n`z`", "let x = y\n;\n`z`"),
+            ("a = async () => { }; b = async function () { }; async () => await x; c = async (a: T, b?): Promise<void> => {}", "a = async () => { }; b = async function () { }; async () => await x; c = async (a   , b )                => {}"),
+            ("(a: any, b: any) => { (c: any) => { (d: any) => a } }", "(a     , b     ) => { (c     ) => { (d     ) => a } }"),
+            ("let a = <T,>() => { }, b = <T, U>(x: T, y: U) => [x, y], c = <T extends {}>(x: T) => x, d = <const T,>(x: T) => x", "let a =     () => { }, b =       (x   , y   ) => [x, y], c =               (x   ) => x, d =           (x   ) => x"),
+            ("x = y as any as { a: 1 }\nz()", "x = y        ;\nz()"),
+            ("if (a) function f() {} ", "if (a) function f() {}"),
+            ("let v = a<b>>c; let w = a<b>>>c; a<b>=c; a<b>-c; a<b>+c", "let v = a<b>>c; let w = a<b>>>c; a<b>=c; a<b>-c; a<b>+c"),
+            ("var x = a!\nvar y = b!\n\n(c)", "var x = a;\nvar y = b\n\n(c)"),
+            ("while (a as any) b; for (; a as any; b!); if ((a as any) as b) c; return_", "while (a       ) b; for (; a       ; b ); if ((a       )     ) c; return_"),
+            ("let a = b ? c as d : e; let f = b ? <g>h : i; let j = b ? k! : l; let m = b ? (n as o) : p", "let a = b ? c      : e; let f = b ?    h : i; let j = b ? k  : l; let m = b ? (n     ) : p"),
+            ("type A = B; type C = typeof d[]; type E = F extends G<infer H> ? H : I; type J = { [K in L]: M }[N]; interface O<P = Q> extends R<S>, T.U { v: 1 }\nw()", "\nw()"),
+            ("x < y; x > y; x << y; x <= y; x < y.z && a > b; x < 1 || y > 2; f(x < y, 1); x < y ? 1 : 2; x<y; x<y>z", "x < y; x > y; x << y; x <= y; x < y.z && a > b; x < 1 || y > 2; f(x < y, 1); x < y ? 1 : 2; x<y; x<y>z"),
+            ("a = { b: <T>(c: T) => c, d: async <T>(e: T) => e, f<T>(g: T) { } }", "a = { b:    (c   ) => c, d: async    (e   ) => e, f   (g   ) { } }"),
+            ("function f(x = (y): y is z => true) {} ", "function f(x = (y)         => true) {}"),
+            ("let x: (typeof y)[number], z: (typeof w), a: (b), c: ((d) => e)[], f: (g: h) => (i) => j, k: ({ l }: m) => n, o: ([p]: q) => r, s: (...t) => u, v: () => void", "let x                    , z            , a     , c              , f                    , k                 , o               , s             , v"),
+            ("let a: { b: () => void, c<T>(): T; }, d: { \"e\": 1, 2: 3, [Symbol.iterator](): 1, [f]: 1, get: 1, set: 2, readonly: 3, get g(): 1 }", "let a                               , d")
+        ], .Module)
+    }
+}
+
+test "errors" {
+    provide { std.sys.Host } {
+        all_become([
+            ("const x: = 1", "fails: a.ts:1:10: Unexpected \"=\""),
+            ("let a = ;", "fails: a.ts:1:9: Unexpected \";\""),
+            ("let a b", "fails: a.ts:1:7: Expected \";\" but found \"b\""),
+            ("foo(", "fails: a.ts:1:5: Unexpected end of file"),
+            ("foo(1 2)", "fails: a.ts:1:7: Expected \")\" but found \"2\""),
+            ("{ let x", "fails: a.ts:1:8: Unexpected end of file"),
+            ("let x = \"abc", "fails: a.ts:1:13: Unterminated string literal"),
+            ("let x = `abc", "fails: a.ts:1:13: Unterminated string literal"),
+            ("x = /abc", "fails: a.ts:1:9: Unterminated regular expression"),
+            ("/* abc", "fails: a.ts:1:7: Expected \"*/\" to terminate multi-line comment"),
+            ("if (x { }", "fails: a.ts:1:7: Expected \")\" but found \"{\""),
+            ("function (a) {}", "fails: a.ts:1:10: Expected identifier but found \"(\""),
+            ("function f( { }", "fails: a.ts:1:16: Expected \")\" but found end of file"),
+            ("class { }", "fails: a.ts:1:7: Expected identifier but found \"{\""),
+            ("class A { foo( }", "fails: a.ts:1:16: Expected identifier but found \"}\""),
+            ("class A { x y }", "fails: a.ts:1:13: Expected \";\" but found \"y\""),
+            ("const x: number", "fails: a.ts:1:7: The constant \"x\" must be initialized"),
+            ("throw\n1", "fails: a.ts:1:6: Unexpected newline after \"throw\""),
+            ("try { }", "fails: a.ts:1:8: Expected \"finally\" but found end of file"),
+            ("for (let x of y z) {}", "fails: a.ts:1:17: Expected \")\" but found \"z\""),
+            ("for (let i = 0; i < 1) {}", "fails: a.ts:1:22: Expected \";\" but found \")\""),
+            ("x = {a b}", "fails: a.ts:1:8: Expected \"}\" but found \"b\""),
+            ("x = [1 2]", "fails: a.ts:1:8: Expected \"]\" but found \"2\""),
+            ("a ? b", "fails: a.ts:1:6: Expected \":\" but found end of file"),
+            ("a ? b ;", "fails: a.ts:1:7: Expected \":\" but found \";\""),
+            ("await x; function f() { await y }", "fails: a.ts:1:25: \"await\" can only be used inside an \"async\" function"),
+            ("function f() { await y }", "fails: a.ts:1:16: \"await\" can only be used inside an \"async\" function"),
+            ("interface { }", "fails: a.ts:1:11: Expected identifier but found \"{\""),
+            ("type = = 1", "fails: a.ts:1:8: Unexpected \"=\""),
+            ("type X = ", "fails: a.ts:1:10: Unexpected end of file"),
+            ("enum { A }", "fails: a.ts:1:6: Expected identifier but found \"{\""),
+            ("enum E { [x] = 1 }", "fails: a.ts:1:10: Expected identifier but found \"[\""),
+            ("namespace N { export default 1 }", "fails: a.ts:1:22: Unexpected \"default\""),
+            ("import x \"y\"", "fails: a.ts:1:10: Expected \"from\" but found \"\\\"y\\\"\""),
+            ("import {a b} from \"c\"", "fails: a.ts:1:11: Expected \"}\" but found \"b\""),
+            ("import * from \"x\"", "fails: a.ts:1:10: Expected \"as\" but found \"from\""),
+            ("export x", "fails: a.ts:1:8: Unexpected \"x\""),
+            ("export {a b}", "fails: a.ts:1:11: Expected \"}\" but found \"b\""),
+            ("export default", "fails: a.ts:1:15: Unexpected end of file"),
+            ("\ndec class A {}", "fails: a.ts:2:5: Expected \";\" but found \"class\""),
+            ("class A { \ndec x }", "fails: a.ts:2:5: Expected \";\" but found \"x\""),
+            ("a => { ", "fails: a.ts:1:8: Unexpected end of file"),
+            ("(a, b", "fails: a.ts:1:6: Expected \")\" but found end of file"),
+            ("x = 1a", "fails: a.ts:1:6: Syntax error \"a\""),
+            ("x = 0x", "fails: a.ts:1:7: Unexpected end of file"),
+            ("#", "fails: a.ts:1:2: Unexpected end of file"),
+            ("\\", "fails: a.ts:1:2: Unexpected end of file"),
+            ("let x = 'a\nb'", "fails: a.ts:1:11: Unterminated string literal"),
+            ("\"use strict\"\n\n\nlet y: string = = 4", "fails: a.ts:4:17: Unexpected \"=\""),
+            ("let x: {a: ", "fails: a.ts:1:12: Unexpected end of file"),
+            ("let x: (a", "fails: a.ts:1:10: Expected \")\" but found end of file"),
+            ("let x: [a", "fails: a.ts:1:10: Expected \"]\" but found end of file"),
+            ("x as", "fails: a.ts:1:5: Unexpected end of file"),
+            ("switch (x) { foo }", "fails: a.ts:1:14: Expected \"case\" but found \"foo\""),
+            ("while x", "fails: a.ts:1:7: Expected \"(\" but found \"x\""),
+            ("do x", "fails: a.ts:1:5: Expected \"while\" but found end of file"),
+            ("with", "fails: a.ts:1:5: Expected \"(\" but found end of file"),
+            ("new", "fails: a.ts:1:4: Unexpected end of file"),
+            ("a.", "fails: a.ts:1:3: Expected identifier but found end of file"),
+            ("a..b", "fails: a.ts:1:3: Expected identifier but found \".\""),
+            ("a b", "fails: a.ts:1:3: Expected \";\" but found \"b\""),
+            ("}", "fails: a.ts:1:1: Unexpected \"}\""),
+            (")", "fails: a.ts:1:1: Unexpected \")\""),
+            ("var function", "fails: a.ts:1:5: Expected identifier but found \"function\""),
+            ("let x: number number", "fails: a.ts:1:15: Expected \";\" but found \"number\""),
+            ("class A extends { }", "fails: a.ts:1:20: Expected \"{\" but found end of file"),
+            ("class A { constructor(public {a}) {} }", "fails: a.ts:1:30: Expected identifier but found \"{\"")
+        ], .Module)
+    }
+}
+
+test "values of scripts" {
+    provide { std.sys.Host } {
+        all_give([
+            ("enum E {A, B=\"x\", C=1.5, D, F=A|4, H=B+\"y\", I=E.A+1, \"j k\"=3, L=~1, M=`t`, N=-1}; log(E, E.A, E[\"j k\"], E.N, (E.N).toString(), E[0], `$${E.B}`, E.M.length)", "{\"0\":\"A\",\"1\":\"I\",\"3\":\"j k\",\"4\":\"F\",\"A\":0,\"B\":\"x\",\"C\":1.5,\"1.5\":\"C\",\"D\":2.5,\"2.5\":\"D\",\"F\":4,\"H\":\"xy\",\"I\":1,\"j k\":3,\"L\":-2,\"-2\":\"L\",\"M\":\"t\",\"N\":-1,\"-1\":\"N\"} 0 3 -1 \"-1\" \"A\" \"x\" 1"),
+            ("const enum Q {A=1<<3, B=A>>>1, C=2**3**2, D=(A+B)*2, E=7%4, F=~A, G=-A, H=+\"5\", I=1/0, J=0/0, K=\"a\".length, L}; log(Q, Q.A, Q.G, Q.J)", "{\"1\":\"K\",\"3\":\"E\",\"4\":\"B\",\"5\":\"H\",\"8\":\"A\",\"24\":\"D\",\"512\":\"C\",\"A\":8,\"B\":4,\"C\":512,\"D\":24,\"E\":3,\"F\":-9,\"-9\":\"F\",\"G\":-8,\"-8\":\"G\",\"H\":5,\"I\":\"Infinity\",\"Infinity\":\"I\",\"J\":\"NaN\",\"NaN\":\"J\",\"K\":1,\"L\":\"undefined\",\"undefined\":\"L\"} 8 -8 \"NaN\""),
+            ("enum A {x=1, y} enum A {z=5, w=x+z} log(A, A.w); enum B {q=A.w, r=A[\"z\"], s=\"n\"+1, t=`$${s}!`} log(B)", "{\"1\":\"x\",\"2\":\"y\",\"5\":\"z\",\"6\":\"w\",\"x\":1,\"y\":2,\"z\":5,\"w\":6} 6\n{\"5\":\"r\",\"6\":\"q\",\"q\":6,\"r\":5,\"s\":\"n1\",\"t\":\"n1!\"}"),
+            ("function f() { enum E {A, B} enum E {C=B+5} return [E, E.C] } log(f()); { enum Z {k} log(Z.k, Z) }", "[{\"0\":\"A\",\"1\":\"B\",\"6\":\"C\",\"A\":0,\"B\":1,\"C\":6},6]\n0 {\"0\":\"k\",\"k\":0}"),
+            ("enum E {A = g(), B = 3, C} function g() { return 9 } log(E, E.A, E.C)", "{\"3\":\"B\",\"4\":\"C\",\"9\":\"A\",\"A\":9,\"B\":3,\"C\":4} 9 4"),
+            ("log(X.A); enum X {A = \"early\", B = 12345}  log(X.B, typeof X.A, X.A.length, -X.B, X.B.toFixed(1))", "\"early\"\n12345 \"string\" 5 -12345 \"12345.0\""),
+            ("enum X {A, B, a = A, \"b-c\", 'q\"r' = 4} log(X, X[\"b-c\"], X['q\"r'], X[\"A\"]); const k = \"A\"; log(X[k]); let {B} = X; log(B)", "{\"0\":\"a\",\"1\":\"b-c\",\"4\":\"q\\\"r\",\"A\":0,\"B\":1,\"a\":0,\"b-c\":1,\"q\\\"r\":4} 1 4 0\n0\n1"),
+            ("enum F {None = 0, R = 1 << 0, W = 1 << 1, RW = R | W, Big = 0xFF_FF, N = 0b11, O = 0o17, Fl = .5} log(F); let v: F = F.R; v |= F.W; log(v === F.RW)", "{\"0\":\"None\",\"1\":\"R\",\"2\":\"W\",\"3\":\"N\",\"15\":\"O\",\"65535\":\"Big\",\"None\":0,\"R\":1,\"W\":2,\"RW\":3,\"Big\":65535,\"N\":3,\"O\":15,\"Fl\":0.5,\"0.5\":\"Fl\"}\ntrue"),
+            ("enum E {} log(E); enum S {A = \"é\\n\", B = 'it\\'s \"x\"', C = `a\nb`} log(S, S.A, S.B, S.C)", "{}\n{\"A\":\"é\\n\",\"B\":\"it's \\\"x\\\"\",\"C\":\"a\\nb\"} \"é\\n\" \"it's \\\"x\\\"\" \"a\\nb\""),
+            ("namespace N { export const a = 1; export let b = a + 1; export function f() { b++; return b } export class C { m() { return b } } const hidden = 5; export enum E { P = 7, Q } export namespace In { export const z = a + E.Q; export function g() { return f() + z } } export const {c, d: [e, ...h], ...rest} = {c: 1, d: [2, 3, 4], y: 5} } log(N.f(), N.b, new N.C().m(), N.E.Q, N.In.z, N.In.g(), Object.keys(N), N.c, N.e, N.h, N.rest)", "3 3 3 8 9 13 [\"a\",\"b\",\"f\",\"C\",\"E\",\"In\",\"c\",\"e\",\"h\",\"rest\"] 1 2 [3,4] {\"y\":5}"),
+            ("namespace N { export let x = 1 } namespace N { x = x + 1; export const y = () => x; x++; ({x} = {x: x + 1}); [x] = [x * 2]; log({x}, `$${x}`) } log(N.x, N.y())", "{\"x\":8} \"8\"\n8 8"),
+            ("namespace A.B.C { export const q = 1 } namespace A.B { export const r = C.q + 1 } log(A, A.B.r)", "{\"B\":{\"C\":{\"q\":1},\"r\":2}} 2"),
+            ("class K { static a = 1 } namespace K { export const b = K.a + 1 } function F() { return F.z } namespace F { export let z = 3 } enum G {a} namespace G { export function s(x: G) { return G[x] } } log(K.b, F(), G.s(G.a))", "2 3 \"a\""),
+            ("namespace T { export interface I {} export type X = 1 } log(typeof T === \"undefined\")", "true"),
+            ("namespace P { export function tag(s: any) { return this === undefined || this === globalThis } export const o = {tag}; log(tag`x`, tag(1), o.tag(\"x\")) }", "true true false"),
+            ("namespace P { import q = P.In; export namespace In { export const v = 4 } export import w = In.v; log(w) } log(Object.keys(P))", "4\n[\"In\",\"w\"]"),
+            ("class A { constructor(public x: number, private y = x + 1, readonly z?: string) { log(this.x, this.y, \"z\" in this) } } log(new A(1))", "1 2 true\n{\"x\":1,\"y\":2,\"z\":\"undefined\"}"),
+            ("class B { p = 1 } class A extends B { q = this.p; constructor(public x: number) { super(); log(this.q, this.x) } } new A(4)", "1 4"),
+            ("class B { constructor(public n) {} } class A extends B { constructor(public x: number, cond) { if (cond) { super(1) } else super(2); log(this.x, this.n) } } new A(4, true); new A(5, false)", "4 1\n5 2"),
+            ("class B {} class A extends B { constructor(public x) { \"use strict\"; const y = 1; super(); this.x += y } } log(new A(4))", "{\"x\":5}"),
+            ("class A { x: number; y?: string; z!: 1; declare w; static s; #p = 3; get p() { return this.#p } } log(Object.keys(new A), \"s\" in A, \"w\" in new A, new A().p)", "[\"x\",\"y\",\"z\"] true false 3"),
+            ("class A { accessor q = 1; static accessor z: number = 2 } const a = new A; a.q++; A.z++; log(a.q, A.z, Object.keys(a))", "2 3 []"),
+            ("let x = 1 as number\ntype T = 1\n;[1, 2].forEach(v => log(v))", "1\n2"),
+            ("function over(a: string): void\nfunction over(a: number): void\nfunction over(a: any) { log(a) } over(1)", "1"),
+            ("abstract class A { abstract a: number; abstract m(): void; n() { return 1 } } class C extends A { a = 1; m() {} } log(new C().n())", "1"),
+            ("for (const x of [1, 2] as number[]) log(x); let i = 0; do i++; while (i < (3 as number)) log(i); label: for (;;) { break label }", "1\n2\n3"),
+            ("var a = 6, g = 2, s = \"a/b\"; log(a / g / 1, /a\\/[/]?b/.test(s), s.replace(/\\//g, \"-\"), a++ / 2, (a) / 7)", "3 true \"a-b\" 3 1"),
+            ("log(((a, b?: number, ...c: any[]) => c.length)(1, 2, 3, 4), (<any>{a: 1}).a, [1, 2, 3].map<number>(x => x! * 2), new Map<string, number>([[\"a\", 1]]).size)", "2 1 [2,4,6] 1"),
+            ("let o: any = null; log(o?.a!.b, o?.[0]!, (o ?? {a: 1})!.a, o! == null); let q = {a: {b: 1}} as any; q!.a!.b!++; (q as any).a.b += 1; log(q)", "\"undefined\" \"undefined\" 1 true\n{\"a\":{\"b\":3}}"),
+            ("var type = 1, of = 2, as = 3, declare = 4, namespace = 5; type; log(type + of + as + declare + namespace); type = 7; log(type)", "15\n7"),
+            ("type;\nvar type = 1; abstract\nvar abstract = 2; log(type, abstract)", "1 2")
+        ], .Script)
+    }
+}
+
+test "CommonJS modules" {
+    provide { std.sys.Host } {
+        all_give([
+            ("import d from \"esm\"; import c from \"cjs\"; import * as ns from \"esm\"; import * as nc from \"cjs\"; import {a, default as dd, \"x y\" as xy} from \"esm\"; log(d, c, ns.a, nc.default, nc.k, a, dd, xy, {a, d}, typeof nc)", "requires esm\nrequires cjs\nrequires esm\nrequires cjs\nrequires esm\n\"D\" {\"k\":\"K\",\"g\":\"fn\"} \"A\" {\"k\":\"K\",\"g\":\"fn\"} \"K\" \"A\" \"D\" \"XY\" {\"a\":\"A\",\"d\":\"D\"} \"object\""),
+            ("import {f, o} from \"esm\"; log(f(), f`x`, o.f(), o); f\n(1); var z = 1\nf()", "requires esm\ntrue false \"of\" {\"f\":\"fn\"}"),
+            ("import {n, inc} from \"esm\"; log(n); inc(); log(n); export {n}; export {n as m, inc as default}", "requires esm\n1\n2\nexports esm default=\"fn\" m=2 n=2"),
+            ("import \"side\"; import \"esm\"; log(\"after\")", "requires side\nrequires esm\n\"after\""),
+            ("export const a = 1; export let b = a; export function f() { b++; return b } export class C {} export default function () { return 5 } f(); export {a as \"q r\", b as bb}", "exports esm C=\"fn\" a=1 b=2 bb=2 default=\"fn\" f=\"fn\" q r=1"),
+            ("export default class { static x = 1 } export * from \"esm\"; export * as all from \"cjs\"", "requires esm\nrequires cjs\nexports esm a=\"A\" all={\"default\":{\"k\":\"K\",\"g\":\"fn\"},\"k\":\"K\",\"g\":\"fn\"} default=\"fn\" f=\"fn\" inc=\"fn\" n=1 o={\"f\":\"fn\"} x y=\"XY\""),
+            ("export default class Foo { static x = Foo.name } export * from \"cjs\"; export const a = \"mine\"", "requires cjs\nexports esm a=\"mine\" default=\"fn\" g=\"fn\" k=\"K\""),
+            ("export {a, default as z, \"x y\" as w} from \"esm\"; export {default} from \"cjs\"", "requires esm\nrequires cjs\nexports esm a=\"A\" default={\"k\":\"K\",\"g\":\"fn\"} w=\"XY\" z=\"D\""),
+            ("export default 5 + 6; export enum E {A = 1, B}; export namespace N { export const q = E.B }; log(E, N)", "{\"1\":\"A\",\"2\":\"B\",\"A\":1,\"B\":2} {\"q\":2}\nexports esm E={\"1\":\"A\",\"2\":\"B\",\"A\":1,\"B\":2} N={\"q\":2} default=11"),
+            ("export default async () => 1; log(module.exports.default !== undefined, module.exports.__esModule)", "true true\nexports esm default=\"fn\""),
+            ("export default {a: 1}\nexport var x = 1, {y, z: [w]} = {y: 2, z: [3]}; x = 9", "exports esm default={\"a\":1} w=3 x=9 y=2"),
+            ("log(\"first\"); import {a} from \"esm\"; log(a); export var late = a", "requires esm\n\"first\"\n\"A\"\nexports esm late=\"A\""),
+            ("export const all = 1, to = 2; export let name = 3; name++", "exports esm all=1 name=4 to=2"),
+            ("module.exports = {a: 1 as number}; exports.b = 2", "exports a=1"),
+            ("exports.a = 1; const k: string = require(\"cjs\").k; exports.k = k", "requires cjs\nexports a=1 k=\"K\""),
+            ("import a = require(\"cjs\"); log(a.k); export = {z: a}", "requires cjs\n\"K\"\nexports z={\"k\":\"K\",\"g\":\"fn\"}"),
+            ("import a = require(\"esm\"); export {a}; export import q = a.o; log(q)", "requires esm\n{\"f\":\"fn\"}\nexports esm a={\"a\":\"A\",\"default\":\"D\",\"x y\":\"XY\",\"f\":\"fn\",\"o\":{\"f\":\"fn\"},\"inc\":\"fn\",\"n\":1} q={\"f\":\"fn\"}"),
+            ("export {}; log(1)", "1\nexports esm"),
+            ("export type T = 1; export interface I {}; log(typeof exports)", "\"object\"\nexports esm"),
+            ("import type {X} from \"missing\"; import {type Y} from \"missing\"; import {Z} from \"missing\"; let z: Z; log(\"ok\")", "\"ok\""),
+            ("import {T} from \"esm\"; interface U {} export {U}; export type {T}; export const r = 1", "exports esm r=1"),
+            ("\"use strict\"; import {a} from \"esm\"; log((function () { return this === undefined })()); export {a}", "requires esm\ntrue\nexports esm a=\"A\""),
+            ("// a comment\n/* two\nlines */ import {a} from \"esm\"\nexport const b = a\n\nexport default b", "requires esm\nexports esm b=\"A\" default=\"A\""),
+            ("/* c */ export const b = 1; export function g() { return b }", "exports esm b=1 g=\"fn\""),
+            ("export async function f(x: number) { return x } export async function* g() {} export abstract class Q { abstract a; b = 1 }", "exports esm Q=\"fn\" f=\"fn\" g=\"fn\""),
+            ("export declare const zz: number; export let u: number; u = 5", "exports esm u=5"),
+            ("const m = await_; function await_() {} export {m as await}", "exports esm await=\"fn\""),
+            ("import * as ns from \"esm\"; log(ns); function g(ns) { return ns } log(g(1)); export {ns}", "requires esm\n{\"a\":\"A\",\"default\":\"D\",\"x y\":\"XY\",\"f\":\"fn\",\"o\":{\"f\":\"fn\"},\"inc\":\"fn\",\"n\":1}\n1\nexports esm ns={\"a\":\"A\",\"default\":\"D\",\"x y\":\"XY\",\"f\":\"fn\",\"o\":{\"f\":\"fn\"},\"inc\":\"fn\",\"n\":1}"),
+            ("import d, * as ns from \"cjs\"; log(d === ns.default, ns.k); import dq, {k} from \"cjs\"; log(dq.k, k)", "requires cjs\nrequires cjs\ntrue \"K\"\n\"K\" \"K\""),
+            ("import {a} from \"esm\"; function q(a) { return a } class W { a = a; static { log(a) } } log(q(3), new W().a, {a: 2}.a, (({a}) => a)({a: 7})); for (let a = 0; a < 1; a++) log(a); log(a)", "requires esm\n\"A\"\n3 \"A\" 2 7\n0\n\"A\""),
+            ("import {a as let_} from \"esm\"; export {let_ as x, let_ as y}; export const f = () => let_; export default let_", "requires esm\nexports esm default=\"A\" f=\"fn\" x=\"A\" y=\"A\""),
+            ("import {a} from \"esm\"; if (a) throw new Error(\"boom \" + a)", "requires esm\nError: boom A")
+        ], .CommonJS)
+    }
+}
+
+// ts_test.go: TestTSKinds and TestTSMigrations, as far as the transform goes.
+test "the TypeScript of hooks and migrations" {
+    provide { std.sys.Host } {
+        all_become([
+            ("\n\t\texport interface State {\n\t\t\thits: number\n\t\t}\n\t\texport const state: State = { hits: 0 }\n\t\texport const bump = (): number => ++state.hits\n\t",
+                "\n\t\t\n\t\t\t\n\t\t\n\t\texport const state        = { hits: 0 }\n\t\texport const bump = ()         => ++state.hits\n\t"),
+            ("\n\t\texport function add(a: number, b: number): number {\n\t\t\treturn a + b\n\t\t}\n\t", "\n\t\texport function add(a        , b        )         {\n\t\t\treturn a + b\n\t\t}\n\t"),
+            ("import { bump, state, type State } from \"./lib/store.mjs\" // names the compiled file\nimport util from \"./lib/util.cts\"\nenum Color { Red = \"red\", Blue = \"blue\" }\nconst first: State = await Promise.resolve(state)\nlog(Color.Blue, util, bump)",
+                "import { bump, state,            } from \"./lib/store.mjs\" // names the compiled file\nimport util from \"./lib/util.cts\"\nvar Color = ((Color2) => { Color2[\"Red\"] = \"red\"; Color2[\"Blue\"] = \"blue\";  return Color2; })(Color || {});\nconst first        = await Promise.resolve(state)\nlog(\"blue\"    , util, bump)"),
+            ("import type { State } from \"./lib/store.mts\" // an ES module\nimport { add as plus } from \"./lib/math\"\nconst mine: State = { hits: -1 }\nplus(1, 2)",
+                "                                             // an ES module\nimport { add as plus } from \"./lib/math\"\nconst mine        = { hits: -1 }\nplus(1, 2)"),
+            ("export const table: string = \"ts_migrated\"", "export const table         = \"ts_migrated\""),
+            ("import { table } from \"./lib/names.mjs\"\nawait sleep.async(1)\nmigrate((app) => {\n\tapp.save(new Collection({ name: table }))\n})", "import { table } from \"./lib/names.mjs\"\nawait sleep.async(1)\nmigrate((app) => {\n\tapp.save(new Collection({ name: table }))\n})")
+        ], .Module)
+        all_become([
+            ("\n\t\tconst greet = (n: string): string => \"hi \" + n\n\t\tmodule.exports = { greet }\n\t", "\n\t\tconst greet = (n        )         => \"hi \" + n\n\t\tmodule.exports = { greet }\n\t"),
+            ("const ok: boolean = true\nconst { add } = require(\"./lib/math\")\nrouterAdd(\"GET\", \"/ts/cts\", async (e: any) => {\n\tconst { state: imported } = await import(\"./lib/store.mts\")\n\treturn e.json(200, { ok, sum: add(1, 2) })\n})",
+                "const ok          = true\nconst { add } = require(\"./lib/math\")\nrouterAdd(\"GET\", \"/ts/cts\", async (e     ) => {\n\tconst { state: imported } = await import(\"./lib/store.mts\")\n\treturn e.json(200, { ok, sum: add(1, 2) })\n})"),
+            ("interface Field { name: string; type: string }\nconst fields: Field[] = [{ name: \"body\", type: \"text\" }]", "\nconst fields          = [{ name: \"body\", type: \"text\" }]")
+        ], .CommonJS)
+    }
+}
+
+// ts_test.go: TestTSErrorPositions
+test "errors name the line of the TypeScript source" {
+    let above = "interface A {\n\tx: number\n\ty: string\n}\ntype B = A & {\n\tz: boolean\n}\n"
+    provide { std.sys.Host } {
+        for (src, format) in [
+            ("${above}const n: number = 1\nlog(new Error(\"boom \" + n).stack)", Format.Script),
+            ("${above}const n: number = 1\nlog(new Error(\"boom \" + n).stack)", Format.CommonJS),
+            ("${above}export const n: number = 1\nlog(new Error(\"boom \" + n).stack)", Format.CommonJS),
+            ("${above}import { a } from \"esm\"; import \"side\"\nlog(new Error(\"boom \" + a).stack); export default a", Format.CommonJS),
+            ("enum A {\n\tx,\n\ty = 5\n}\nnamespace N {\n\texport let q: number\n}\nclass C { constructor(\n\tpublic x = new Error(\"boom\").stack) { log(x) } } new C()", Format.Script)
+        ] {
+            let got = outcome(src, format)
+            if !got.contains("a.ts:9:") { std.sys.Stdio.eprintln("$src\n$got") }
+            assert got.contains("a.ts:9:")
+        }
+    }
+    assert text_of_strip("const x: = 1", .Module) == "fails: a.ts:1:10: Unexpected \"=\""
+    assert text_of_strip("let a\n  @b class C {}", .Module) == "fails: a.ts:2:3: Decorators are not supported"
+    assert text_of_strip("#!/usr/bin/env node\nimport { a } from \"m\"; export { a }", .CommonJS).starts_with("#!/usr/bin/env node\n")
+}
+
+test "code stays where it was" {
+    let src = "/* 日本 */ let a: \"日本\" = f<T>(b as any, <T>c!), /* x */ d = (e?: number): void => {}\r\ntype T =\r\n  1;\u{2028}let g: T[] = [1]"
+    let out = text_of_strip(src, .Module)
+    assert out == "/* 日本 */ let a       = f   (b       ,    c ), /* x */ d = (e         )       => {}\r\n;       \r\n    \u{2028}let g      = [1]"
+}
+
+test "deep nesting is an error" {
+    for (open, middle, close) in [("(", "a", ")"), ("[", "", "]"), ("a => ", "1", ""), ("(a) => ", "1", ""), ("async(", "a", ")"), ("`$${", "a", "}`"), ("{", "", "}"), ("if (a) ", "b", ""), ("class A { m() {", "", "}}"), ("namespace A {", "", "}"),
+        ("let x: (", "B", ")"), ("x ? (a) : ", "b", ""), ("f<(", "a", ")"), ("<T>(", "a", ")"), ("1 ** ", "1", "")] {
+        for n in [20u64, 5000] {
+            let src: str = if open.starts_with("let") { "let x: " } else { "" }
+            let part = if open.starts_with("let") { "(" } else { open }
+            for _ in 0..n { src.push(part) }
+            src.push(middle)
+            for _ in 0..n { src.push(close) }
+            let got = text_of_strip(src, .Module)
+            assert n > 20 || !got.starts_with("fails")
+            assert n == 20 || open == "f<(" || got.ends_with("The code is nested too deeply")
+        }
+    }
+}
+
+// The time grows with the length, also where the parser has to look ahead.
+test "long and ambiguous sources" {
+    for (part, last) in [("a < b < ", "c"), ("a << ", "b"), ("x = a ? (b) : c;", ""), ("f(a < b, c > (d));", ""), ("type A = B extends (infer U extends C) ? D : E;", ""), ("import x from 'y';", ""), ("export enum E { A = 1, B = A << 2 }", ""), ("/**/ ", "")] {
+        let src: str = ""
+        while src.len() < 200000 { src.push(part) }
+        src.push(last)
+        let t0 = std.perf.now_ns()
+        assert !text_of_strip(src, .Module).starts_with("fails")
+        assert std.perf.now_ns() - t0 < 1500000000
+    }
+}

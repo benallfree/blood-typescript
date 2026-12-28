@@ -1,0 +1,3987 @@
+namespace typescript
+
+// TypeScript for scripts: takes the types out of a file in place, so that errors name the lines of the TypeScript source.
+// A tokenizer and a parser for all of JavaScript and TypeScript read the file once and note what to change; which names
+// mean which variables is worked out at the end, for enums, namespaces and imports.
+
+// The names the parser knows, in the order of their ids: first the reserved words, which can't name a variable.
+const WORDS: str = "break case catch class const continue debugger default delete do else enum export extends false finally for function if import in instanceof new null return super switch this throw true try typeof var void while with let static yield await async of get set as satisfies type interface namespace module declare abstract public private protected readonly override implements accessor from global is asserts infer keyof unique using require exports constructor out assert meta target NaN Infinity any unknown never object number string boolean bigint symbol undefined"
+const BREAK: u32 = 0
+const CASE: u32 = 1
+const CATCH: u32 = 2
+const CLASS: u32 = 3
+const CONST: u32 = 4
+const CONTINUE: u32 = 5
+const DEBUGGER: u32 = 6
+const DEFAULT: u32 = 7
+const DELETE: u32 = 8
+const DO: u32 = 9
+const ELSE: u32 = 10
+const ENUM: u32 = 11
+const EXPORT: u32 = 12
+const EXTENDS: u32 = 13
+const FALSE: u32 = 14
+const FINALLY: u32 = 15
+const FOR: u32 = 16
+const FUNCTION: u32 = 17
+const IF: u32 = 18
+const IMPORT: u32 = 19
+const IN: u32 = 20
+const INSTANCEOF: u32 = 21
+const NEW: u32 = 22
+const NULL: u32 = 23
+const RETURN: u32 = 24
+const SUPER: u32 = 25
+const SWITCH: u32 = 26
+const THIS: u32 = 27
+const THROW: u32 = 28
+const TRUE: u32 = 29
+const TRY: u32 = 30
+const TYPEOF: u32 = 31
+const VAR: u32 = 32
+const VOID: u32 = 33
+const WHILE: u32 = 34
+const WITH: u32 = 35
+const LET: u32 = 36
+const STATIC: u32 = 37
+const YIELD: u32 = 38
+const AWAIT: u32 = 39
+const ASYNC: u32 = 40
+const OF: u32 = 41
+const GET: u32 = 42
+const SET: u32 = 43
+const AS: u32 = 44
+const SATISFIES: u32 = 45
+const TYPE: u32 = 46
+const INTERFACE: u32 = 47
+const NAMESPACE: u32 = 48
+const MODULE: u32 = 49
+const DECLARE: u32 = 50
+const ABSTRACT: u32 = 51
+const PUBLIC: u32 = 52
+const PRIVATE: u32 = 53
+const PROTECTED: u32 = 54
+const READONLY: u32 = 55
+const OVERRIDE: u32 = 56
+const IMPLEMENTS: u32 = 57
+const ACCESSOR: u32 = 58
+const FROM: u32 = 59
+const GLOBAL: u32 = 60
+const IS: u32 = 61
+const ASSERTS: u32 = 62
+const INFER: u32 = 63
+const KEYOF: u32 = 64
+const UNIQUE: u32 = 65
+const USING: u32 = 66
+const REQUIRE: u32 = 67
+const EXPORTS: u32 = 68
+const CONSTRUCTOR: u32 = 69
+const OUT: u32 = 70
+const ASSERT: u32 = 71
+const META: u32 = 72
+const TARGET: u32 = 73
+const NAN: u32 = 74
+const INFINITY: u32 = 75
+const ANY: u32 = 76
+const UNKNOWN: u32 = 77
+const NEVER: u32 = 78
+const OBJECT: u32 = 79
+const NUMBER: u32 = 80
+const STRING: u32 = 81
+const BOOLEAN: u32 = 82
+const BIGINT: u32 = 83
+const SYMBOL: u32 = 84
+const UNDEFINED: u32 = 85
+const RESERVED: u32 = 36
+
+/// Why a file can't be used. `message` is as esbuild says it: `<name>:<line>:<column>: Expected ";" but found "x"`, and
+/// `text` is the part after the place. Lines and columns count from 1, columns in bytes.
+pub struct Bad { pub message: str, pub text: str, pub line: u64, pub column: u64 }
+
+/// What becomes of `import` and `export`: they stay (`Script`, `Module`) or turn into `require()` and `exports`.
+@derive(Copy, Eq)
+pub enum Format { Script, CommonJS, Module }
+
+// How deep the source may nest. The worst case fits a thread's stack of a megabyte.
+const DEEPEST: u32 = 250
+const NONE: u32 = 4294967295
+const NOWHERE: u64 = 18446744073709551615
+
+/// Where the source can't be read, and why.
+priv struct Stop { at: u64, text: str }
+
+@derive(Copy, Eq)
+priv enum T {
+    End, Name, Private, Num, Big, Str, Tpl, TplHead
+    LParen, RParen, LBrace, RBrace, LBracket, RBracket
+    Dot, Dots, Semi, Comma, Colon, Question, OptDot, Arrow, At
+    Lt, LtEq, Gt, GtEq, Shl, ShlEq, Shr, ShrEq, UShr, UShrEq
+    EqEq, EqEqEq, NotEq, NotEqEq
+    Plus, Minus, Star, StarStar, Slash, SlashEq, Percent, Inc, Dec
+    And, Or, Xor, Not, Tilde, AndAnd, OrOr, Coal
+    Eq, Change
+}
+
+@derive(Copy)
+priv struct Tok { k: T, start: u64, end: u64, nl: bool, name: u32 }
+
+/// A change to the text: `[s, e)` becomes `text`, padded with spaces so that what follows stays in its place. Line breaks
+/// in the range stay. `right` puts the text at the end of the range.
+priv struct Edit { s: u64, e: u64, text: str, right: bool, seq: u64 }
+
+@derive(Copy)
+priv struct Nm { from: u64, len: u64, hash: u64 }
+
+/// A place where a variable is used. `dot` is the member taken from it (`E.A`), which ends at `dot_end`.
+@derive(Copy)
+priv struct Ref { at: u64, name: u32, scope: u32, flags: u32, dot: u32, dot_end: u64 }
+
+const SHORT: u32 = 1 // `{ x }`
+const CALL: u32 = 2 // `x()`
+const TAG: u32 = 4 // x`...`
+const SEMI: u32 = 8 // starts a statement after one without a semicolon
+const DEAD: u32 = 16 // turned out to be a parameter
+const LISTED: u32 = 32 // `export { x }`
+
+@derive(Copy, Eq)
+priv enum What { Plain, NsVar, NsOther, Import, Alias, Space }
+
+/// A declared variable. `id` is the import name, alias or space it stands for.
+@derive(Copy)
+priv struct Decl { scope: u32, name: u32, what: What, id: u32 }
+
+/// `space` is the enum or namespace whose body it is.
+@derive(Copy)
+priv struct Scope { up: u32, function: bool, space: u32 }
+
+/// An enum or one name of a namespace. `inner` of the spaces after it are the further names of `A.B.C`.
+priv struct Space {
+    is_enum: bool
+    name: u32
+    scope: u32
+    up: u32 // the namespace around it
+    export: u64 // where its `export` starts, or NOWHERE
+    s: u64
+    open: u64 // after its `{`
+    close: u64 // its `}`
+    inner: u32
+    from: u32 // its members
+    to: u32
+    hazard: bool
+    decl: u32
+    group: u32 // the first space of the same name in the same place
+    param: str
+}
+
+priv struct Member { name: u32, lit: str, s: u64, e: u64, from: u64, to: u64, comma: u64, val: Val }
+
+/// What is known of an enum member's value. A text is kept as it stands between double quotes.
+priv enum Val { Unknown, SomeText, Num(f64), Text(str) }
+
+priv struct Spec { stmt: u32, decl_name: u32, source: str, s: u64, e: u64, used: bool }
+
+/// An import statement. Its names are `specs[from..to]`: the default one, then the namespace or the ones in braces.
+priv struct Import {
+    s: u64
+    e: u64
+    hazard: bool
+    lit: str
+    first: u64 // after `import`
+    has_default: bool
+    comma: u64 // after the default name
+    from: u32
+    to: u32
+    star: bool
+    bare: bool // no names at all: `import "x"`
+    var_name: str
+}
+
+@derive(Copy)
+priv struct Alias { s: u64, e: u64, hazard: bool, name: u32, exported: bool, require: bool, used: bool, ns: u32 }
+
+/// What a CommonJS module exports: the text of the name in the object, and the variable or the use it reads.
+priv struct Out { key: str, sort: str, local: str, use_at: u32, from: u32, source: str }
+
+/// Another module that is exported from: `export { x } from "y"` (`names`), `export * from` and `export * as ns from`.
+priv struct Again { s: u64, e: u64, hazard: bool, lit: str, how: u8, var_name: str, whole: bool }
+
+/// A name in `export { x }`, which goes if it is only a type.
+@derive(Copy)
+priv struct Listed { use_at: u32, s: u64, e: u64 }
+
+/// Assigns an exported function or class to its namespace, once it is declared.
+@derive(Copy)
+priv struct Give { at: u64, space: u32, name: u32 }
+
+@derive(Copy, Eq)
+priv enum K { Other, Name, Dotted, Pattern, Default, Paren, Arrow }
+
+/// What an expression is, as far as the parser has to know: `r` is its use of a variable, `low` how strongly its
+/// loosest operator binds, `s` where it starts.
+@derive(Copy)
+priv struct Ex { k: K, r: u32, low: u32, s: u64 }
+
+@derive(Copy)
+priv struct Fn { body: bool, props: u64 }
+
+/// Where to go back to when an attempt fails.
+@derive(Copy)
+priv struct Mark {
+    t: Tok, prev: u64, asi: u64, open_at: u64, scope: u32, space: u32, depth: u32
+    in_async: bool, in_gen: bool, top: bool, cond: bool, no_in: bool, no_cond: bool, ambient: bool
+    edits: u64, refs: u64, decls: u64, spaces: u64, members: u64, specs: u64, imports: u64, aliases: u64
+    outs: u64, agains: u64, gives: u64, targets: u64, supers: u64, props: u64, commons: u64, listed: u64, open_braces: u32
+}
+
+@derive(Copy)
+priv struct Bits { cond: bool, no_in: bool, no_cond: bool }
+
+priv struct P {
+    src: Vec<u8>
+    whole: str
+    format: Format
+    pool: Vec<u8>
+    names: Vec<Nm>
+    slots: Vec<u32>
+    // Now: the token, the end of the one before, where the last statement ended without a semicolon, and where a
+    // statement starts right after it.
+    t: Tok
+    prev: u64
+    asi: u64
+    open_at: u64
+    scope: u32
+    space: u32
+    depth: u32
+    in_async: bool
+    in_gen: bool
+    top: bool
+    cond: bool // between the `?` and `:` of a condition
+    no_in: bool // in the head of a `for`
+    no_cond: bool // after `extends` in a type
+    ambient: bool
+    quiet: u32
+    // Found so far.
+    edits: Vec<Edit>
+    refs: Vec<Ref>
+    decls: Vec<Decl>
+    scopes: Vec<Scope>
+    spaces: Vec<Space>
+    members: Vec<Member>
+    specs: Vec<Spec>
+    imports: Vec<Import>
+    aliases: Vec<Alias>
+    outs: Vec<Out>
+    agains: Vec<Again>
+    gives: Vec<Give>
+    listed: Vec<Listed>
+    targets: Vec<u32> // uses that become parameters if a `=>` follows
+    supers: Vec<u64>
+    super_end: u64
+    lead: u64 // where a `{` would start a block, and `function` a declaration
+    props: Vec<u32> // parameter properties of the constructor just read
+    types: Vec<u32>
+    commons: Vec<u32> // uses of `module` and `exports`
+    open_args: Vec<u64>
+    not_args: Set<u64>
+    not_arrow: Set<u64>
+    exports: bool // the file has an `export`
+    begin: u64 // after the directives
+    first: u64 // the first token after them
+    real: u64 // the first statement that isn't an import
+    def: Def
+    last_name: u32 // of the function or class just read
+    last_head: u64 // after its `function` or `class`
+    after: str // helpers at the end of the file
+    hoisted: str // what goes before the first code
+    open_braces: u32 // of bodies and blocks
+    numbers: Map<str, u64> // the last number given to a name by `unique`
+}
+
+/// `export default` in CommonJS: `how` is 1 for a value, 2 for a function or class without a name. `named` is the name if
+/// that is all there is.
+@derive(Copy)
+priv struct Def { how: u8, s: u64, e: u64, end: u64, hazard: bool, named: u32 }
+
+/// Turns TypeScript into JavaScript, as esbuild does for ES2022. What stays keeps its line, and its column too unless
+/// code had to be written before it in the line.
+pub fn strip(src: str, name: str, format: Format) -> str fails { Bad } {
+    let p = start(src, format)
+    try {
+        p.program()?
+        p.finish()?
+    } catch {
+        Stop { at, text } => {
+            let line: u64 = 1
+            let col: u64 = 1
+            for i in 0..std.num.min(at, src.len()) {
+                if src.byte(i) == '\n' {
+                    line += 1
+                    col = 1
+                } else { col += 1 }
+            }
+            fail Bad { message: "$name:$line:$col: $text", text, line, column: col }
+        }
+    }
+    p.written()
+}
+
+priv fn start(src: str, format: Format) -> P {
+    let none = Tok { k: .End, start: 0, end: 0, nl: false, name: 0 }
+    let n = src.len()
+    let p = P {
+        src: std.bytes.of_str(src), whole: src.clone(), format, pool: Vec.with_capacity(4096), names: Vec.with_capacity(512), slots: Vec.filled(1024, NONE)
+        t: none, prev: 0, asi: NOWHERE, open_at: NOWHERE, scope: 0, space: NONE, depth: 0
+        in_async: false, in_gen: false, top: true, cond: false, no_in: false, no_cond: false, ambient: false, quiet: 0
+        edits: Vec.with_capacity(n / 40 + 16), refs: Vec.with_capacity(n / 20 + 16), decls: [], scopes: [Scope { up: NONE, function: true, space: NONE }], spaces: [], members: [], specs: [], imports: [], aliases: []
+        outs: [], agains: [], gives: [], listed: [], targets: [], supers: [], super_end: 0, lead: NOWHERE, props: [], types: [], commons: [], open_args: [], not_args: Set.new(), not_arrow: Set.new()
+        exports: false, begin: 0, first: NOWHERE, real: NOWHERE, def: Def { how: 0, s: 0, e: 0, end: 0, hazard: false, named: NONE }, last_name: NONE, last_head: 0, after: "", hoisted: "", open_braces: 0, numbers: Map.new()
+    }
+    let from: u64 = 0
+    for i in 0..=WORDS.len() {
+        if i == WORDS.len() || WORDS.byte(i) == ' ' {
+            let _ = p.intern_text(WORDS[from..i])
+            from = i + 1
+        }
+    }
+    p
+}
+
+// ---- Names
+
+@overflow(wrap)
+priv fn mixed(h: u64, c: u8) -> u64 { (h ^ c.to_u64()) * 1099511628211 }
+
+priv fn P.intern_text(mut p: P, text: str) -> u32 {
+    let b = std.bytes.of_str(text)
+    let h: u64 = 14695981039346656037
+    for c in b { h = mixed(h, c) }
+    p.interned(h, b)
+}
+
+priv fn P.intern(mut p: P, s: u64, e: u64) -> u32 {
+    let h: u64 = 14695981039346656037
+    for i in s..e { h = mixed(h, p.src[i]) }
+    let at = p.slot(h, p.src.view_of()[s..e])
+    if p.slots[at] != NONE { return p.slots[at] }
+    let b = p.src.slice(s, e)
+    p.interned(h, b)
+}
+
+/// The slot of a name, or the free one where it belongs.
+priv fn P.slot(p: P, h: u64, b: [u8]) -> u64 {
+    let mask = p.slots.len() - 1
+    let i = (h ^ (h >> 29)) & mask
+    while p.slots[i] != NONE {
+        let n = p.names[p.slots[i].to_u64()]
+        if n.hash == h && n.len == b.len() && p.pool.view_of()[n.from..n.from + n.len].eq(b) { return i }
+        i = (i + 1) & mask
+    }
+    i
+}
+
+priv fn P.interned(mut p: P, h: u64, b: [u8]) -> u32 {
+    let at = p.slot(h, b)
+    if p.slots[at] != NONE { return p.slots[at] }
+    let id = p.names.len().to_u32()
+    p.names.push(Nm { from: p.pool.len(), len: b.len(), hash: h })
+    p.pool.push_bytes(b)
+    p.slots[at] = id
+    if p.names.len() * 2 > p.slots.len() {
+        let size = p.slots.len() * 2
+        p.slots = Vec.filled(size, NONE)
+        for i in 0..p.names.len() {
+            let n = p.names[i]
+            let j = (n.hash ^ (n.hash >> 29)) & (size - 1)
+            while p.slots[j] != NONE { j = (j + 1) & (size - 1) }
+            p.slots[j] = i.to_u32()
+        }
+    }
+    id
+}
+
+priv fn P.name(p: P, id: u32) -> str {
+    let n = p.names[id.to_u64()]
+    std.text.from_utf8_lossy(p.pool.view_of()[n.from..n.from + n.len])
+}
+
+/// A name that nothing in the file has: `base`, or `base` with a number.
+priv fn P.unique(mut p: P, base: str, bare: bool) -> str {
+    let n: u64 = p.numbers.lookup(base) ?? (if bare { 1 } else { 2 })
+    let out: str = ""
+    loop {
+        out = if n == 1 { base.clone() } else { "$base$n" }
+        let before = p.names.len()
+        let id = p.intern_text(out)
+        if id.to_u64() >= before { break }
+        n += 1
+    }
+    p.numbers.insert(base.clone(), n + 1)
+    out
+}
+
+// ---- Tokens
+
+priv fn starts_name(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$' || c == '\\' || c >= 128 }
+
+priv fn in_name(c: u8) -> bool { starts_name(c) || (c >= '0' && c <= '9') }
+
+priv fn P.at(p: P, i: u64) -> u8 { if i < p.src.len() { p.src[i] } else { 0 } }
+
+/// How many bytes of space, not ASCII, are at `i`: a no-break space, a byte order mark and their like. 0 if none.
+priv fn P.wide_space(p: P, i: u64) -> u64 {
+    let a = p.at(i)
+    let b = p.at(i + 1)
+    let c = p.at(i + 2)
+    if a == 0xC2 && b == 0xA0 { return 2 }
+    if (a == 0xEF && b == 0xBB && c == 0xBF) || (a == 0xE3 && b == 0x80 && c == 0x80) || (a == 0xE1 && b == 0x9A && c == 0x80) { return 3 }
+    if a == 0xE2 && b == 0x80 && ((c >= 0x80 && c <= 0x8A) || c == 0xA8 || c == 0xA9 || c == 0xAF) { return 3 }
+    if a == 0xE2 && b == 0x81 && c == 0x9F { return 3 }
+    0
+}
+
+priv fn P.wrong(p: P, i: u64) -> Stop {
+    if i >= p.src.len() { return Stop { at: i, text: "Unexpected end of file" } }
+    let e = i + 1
+    while e < p.src.len() && p.src[e] >= 128 && p.src[e] < 192 { e += 1 }
+    Stop { at: i, text: "Syntax error ${quoted(p.text(i, e))}" }
+}
+
+priv fn P.text(p: P, s: u64, e: u64) -> str { std.text.from_utf8_lossy(p.src.view_of()[s..e]) }
+
+priv fn quoted(s: str) -> str {
+    let out: str = "\""
+    let from: u64 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        let put = match c {
+            '"' => "\\\""
+            '\\' => "\\\\"
+            '\n' => "\\n"
+            '\r' => "\\r"
+            '\t' => "\\t"
+            _ => ""
+        }
+        if put != "" {
+            out.push(s[from..i])
+            out.push(put)
+            from = i + 1
+        }
+    }
+    out.push(s[from..s.len()])
+    out.push("\"")
+    out
+}
+
+/// The token after `from`. A `/` is always a sign here: `regex` reads a regular expression where one can stand.
+priv fn P.scan(mut p: P, from: u64) -> Tok fails { Stop } {
+    let n = p.src.len()
+    let i = from
+    let nl = false
+    while i < n {
+        let c = p.src[i]
+        if c == ' ' || c == '\t' || c == 11 || c == 12 {
+            i += 1
+        } else if c == '\n' || c == '\r' {
+            nl = true
+            i += 1
+        } else if c == '/' && p.at(i + 1) == '/' {
+            i += 2
+            while i < n && p.src[i] != '\n' && p.src[i] != '\r' {
+                if p.src[i] == 0xE2 && p.at(i + 1) == 0x80 && (p.at(i + 2) == 0xA8 || p.at(i + 2) == 0xA9) { break }
+                i += 1
+            }
+        } else if c == '/' && p.at(i + 1) == '*' {
+            i += 2
+            while i < n && !(p.src[i] == '*' && p.at(i + 1) == '/') {
+                if p.src[i] == '\n' || p.src[i] == '\r' { nl = true }
+                i += 1
+            }
+            if i >= n { fail Stop { at: n, text: "Expected \"*/\" to terminate multi-line comment" } }
+            i += 2
+        } else if c >= 128 {
+            let w = p.wide_space(i)
+            if w == 0 { break }
+            if c == 0xE2 && p.at(i + 1) == 0x80 && (p.at(i + 2) == 0xA8 || p.at(i + 2) == 0xA9) { nl = true }
+            i += w
+        } else { break }
+    }
+    if i >= n { return Tok { k: .End, start: n, end: n, nl, name: 0 } }
+    let c = p.src[i]
+    if starts_name(c) {
+        let e = p.name_end(i)?
+        return Tok { k: .Name, start: i, end: e, nl, name: p.intern(i, e) }
+    }
+    if c == '"' || c == '\'' { return Tok { k: .Str, start: i, end: p.string_end(i)?, nl, name: 0 } }
+    if (c >= '0' && c <= '9') || (c == '.' && p.at(i + 1) >= '0' && p.at(i + 1) <= '9') {
+        let e = p.number_end(i)?
+        return Tok { k: if p.src[e - 1] == 'n' { .Big } else { .Num }, start: i, end: e, nl, name: 0 }
+    }
+    if c == '`' {
+        let (e, whole) = p.template_end(i + 1)?
+        return Tok { k: if whole { .Tpl } else { .TplHead }, start: i, end: e, nl, name: 0 }
+    }
+    if c == '#' {
+        if !starts_name(p.at(i + 1)) { fail p.wrong(i + 1) }
+        let e = p.name_end(i + 1)?
+        return Tok { k: .Private, start: i, end: e, nl, name: p.intern(i, e) }
+    }
+    let (k, len) = p.sign(i)
+    if len == 0 { fail p.wrong(i) }
+    Tok { k, start: i, end: i + len, nl, name: 0 }
+}
+
+priv fn P.name_end(p: P, from: u64) -> u64 fails { Stop } {
+    let i = from
+    while in_name(p.at(i)) {
+        let c = p.src[i]
+        if c == '\\' {
+            if p.at(i + 1) != 'u' { fail p.wrong(i + 1) }
+            i += 2
+            if p.at(i) == '{' {
+                i += 1
+                while std.enc.hex_nibble(p.at(i)).is_some() { i += 1 }
+                if p.at(i) != '}' { fail p.wrong(i) }
+                i += 1
+            } else {
+                for _ in 0..4 {
+                    if std.enc.hex_nibble(p.at(i)).is_none() { fail p.wrong(i) }
+                    i += 1
+                }
+            }
+        } else {
+            if c >= 128 && p.wide_space(i) > 0 { break }
+            i += 1
+        }
+    }
+    i
+}
+
+priv fn P.string_end(p: P, from: u64) -> u64 fails { Stop } {
+    let q = p.src[from]
+    let i = from + 1
+    let n = p.src.len()
+    while i < n {
+        let c = p.src[i]
+        if c == q { return i + 1 }
+        if c == '\n' || c == '\r' { break }
+        if c == '\\' {
+            i += 1
+            if p.at(i) == '\r' && p.at(i + 1) == '\n' { i += 1 }
+        }
+        i += 1
+    }
+    fail Stop { at: std.num.min(i, n), text: "Unterminated string literal" }
+}
+
+/// The end of a piece of a template: after its closing quote (`true`) or after a `$${`.
+priv fn P.template_end(p: P, from: u64) -> (u64, bool) fails { Stop } {
+    let i = from
+    let n = p.src.len()
+    while i < n {
+        let c = p.src[i]
+        if c == '`' { return (i + 1, true) }
+        if c == '$' && p.at(i + 1) == '{' { return (i + 2, false) }
+        if c == '\\' { i += 1 }
+        i += 1
+    }
+    fail Stop { at: n, text: "Unterminated string literal" }
+}
+
+priv fn P.digits(p: P, from: u64, base: u8) -> u64 {
+    let i = from
+    while true {
+        let c = p.at(i)
+        if c == '_' {
+            i += 1
+            continue
+        }
+        let .Some(d) = std.enc.hex_nibble(c) else { break }
+        if d >= base { break }
+        i += 1
+    }
+    i
+}
+
+priv fn P.number_end(p: P, from: u64) -> u64 fails { Stop } {
+    let i = from
+    let x = p.at(i + 1)
+    let base: u8 = if p.src[i] != '0' { 10 } else if x == 'x' || x == 'X' { 16 } else if x == 'o' || x == 'O' { 8 } else if x == 'b' || x == 'B' { 2 } else { 10 }
+    if base != 10 {
+        i = p.digits(i + 2, base)
+        if i == from + 2 { fail p.wrong(i) }
+    } else {
+        i = p.digits(i, 10)
+        if p.at(i) == '.' { i = p.digits(i + 1, 10) }
+        if p.at(i) == 'e' || p.at(i) == 'E' {
+            i += 1
+            if p.at(i) == '+' || p.at(i) == '-' { i += 1 }
+            let after = p.digits(i, 10)
+            if after == i { fail p.wrong(i) }
+            i = after
+        }
+    }
+    if p.at(i) == 'n' { i += 1 }
+    if in_name(p.at(i)) && p.wide_space(i) == 0 { fail p.wrong(i) }
+    i
+}
+
+priv fn P.sign(p: P, i: u64) -> (T, u64) {
+    let a = p.at(i)
+    let b = p.at(i + 1)
+    let c = p.at(i + 2)
+    let d = p.at(i + 3)
+    match a {
+        '(' => (.LParen, 1)
+        ')' => (.RParen, 1)
+        '{' => (.LBrace, 1)
+        '}' => (.RBrace, 1)
+        '[' => (.LBracket, 1)
+        ']' => (.RBracket, 1)
+        ';' => (.Semi, 1)
+        ',' => (.Comma, 1)
+        ':' => (.Colon, 1)
+        '@' => (.At, 1)
+        '~' => (.Tilde, 1)
+        '.' => if b == '.' && c == '.' { (.Dots, 3) } else { (.Dot, 1) }
+        '?' => if b == '?' {
+            if c == '=' { (.Change, 3) } else { (.Coal, 2) }
+        } else if b == '.' && !(c >= '0' && c <= '9') { (.OptDot, 2) } else { (.Question, 1) }
+        '=' => if b == '=' {
+            if c == '=' { (.EqEqEq, 3) } else { (.EqEq, 2) }
+        } else if b == '>' { (.Arrow, 2) } else { (.Eq, 1) }
+        '!' => if b == '=' {
+            if c == '=' { (.NotEqEq, 3) } else { (.NotEq, 2) }
+        } else { (.Not, 1) }
+        '<' => if b == '<' {
+            if c == '=' { (.ShlEq, 3) } else { (.Shl, 2) }
+        } else if b == '=' { (.LtEq, 2) } else { (.Lt, 1) }
+        '>' => if b == '>' {
+            if c == '>' {
+                if d == '=' { (.UShrEq, 4) } else { (.UShr, 3) }
+            } else if c == '=' { (.ShrEq, 3) } else { (.Shr, 2) }
+        } else if b == '=' { (.GtEq, 2) } else { (.Gt, 1) }
+        '+' => if b == '+' { (.Inc, 2) } else if b == '=' { (.Change, 2) } else { (.Plus, 1) }
+        '-' => if b == '-' { (.Dec, 2) } else if b == '=' { (.Change, 2) } else { (.Minus, 1) }
+        '*' => if b == '*' {
+            if c == '=' { (.Change, 3) } else { (.StarStar, 2) }
+        } else if b == '=' { (.Change, 2) } else { (.Star, 1) }
+        '/' => if b == '=' { (.SlashEq, 2) } else { (.Slash, 1) }
+        '%' => if b == '=' { (.Change, 2) } else { (.Percent, 1) }
+        '^' => if b == '=' { (.Change, 2) } else { (.Xor, 1) }
+        '&' => if b == '&' {
+            if c == '=' { (.Change, 3) } else { (.AndAnd, 2) }
+        } else if b == '=' { (.Change, 2) } else { (.And, 1) }
+        '|' => if b == '|' {
+            if c == '=' { (.Change, 3) } else { (.OrOr, 2) }
+        } else if b == '=' { (.Change, 2) } else { (.Or, 1) }
+        _ => (.End, 0)
+    }
+}
+
+/// Reads on after a `/` that starts a regular expression.
+priv fn P.regex(mut p: P) fails { Stop } {
+    let i = p.t.start + 1
+    let class = false
+    while true {
+        let c = p.at(i)
+        if i >= p.src.len() || c == '\n' || c == '\r' { fail Stop { at: i, text: "Unterminated regular expression" } }
+        if c == '\\' && p.at(i + 1) != '\n' && p.at(i + 1) != '\r' {
+            i += 1
+        } else if c == '[' {
+            class = true
+        } else if c == ']' {
+            class = false
+        } else if c == '/' && !class { break }
+        i += 1
+    }
+    p.t.end = p.name_end(i + 1)?
+    p.next()?
+}
+
+priv fn P.next(mut p: P) fails { Stop } {
+    p.prev = p.t.end
+    p.t = p.scan(p.t.end)?
+}
+
+priv fn P.peek(mut p: P) -> Tok fails { Stop } { p.scan(p.t.end)? }
+
+priv fn P.kw(p: P, name: u32) -> bool { p.t.k == .Name && p.t.name == name }
+
+priv fn P.eat(mut p: P, k: T) -> bool fails { Stop } {
+    if p.t.k != k { return false }
+    p.next()?
+    true
+}
+
+/// What stands here, for an error.
+priv fn P.found(p: P) -> str {
+    if p.t.k == .End { return "end of file" }
+    quoted(p.text(p.t.start, p.t.end))
+}
+
+priv fn P.expected(p: P, what: str) -> Stop {
+    if p.quiet > 0 { return Stop { at: p.t.start, text: "" } }
+    Stop { at: p.t.start, text: "Expected $what but found ${p.found()}" }
+}
+
+priv fn P.unexpected(p: P) -> Stop {
+    if p.quiet > 0 { return Stop { at: p.t.start, text: "" } }
+    Stop { at: p.t.start, text: "Unexpected ${p.found()}" }
+}
+
+priv fn P.expect(mut p: P, k: T, sign: str) fails { Stop } {
+    if p.t.k != k { fail p.expected("\"$sign\"") }
+    p.next()?
+}
+
+priv fn P.expect_kw(mut p: P, name: u32) fails { Stop } {
+    if !p.kw(name) { fail p.expected("\"${p.name(name)}\"") }
+    p.next()?
+}
+
+/// A name for a variable: not a reserved word.
+priv fn P.expect_name(mut p: P) -> u32 fails { Stop } {
+    if p.t.k != .Name || p.t.name < RESERVED { fail p.expected("identifier") }
+    let id = p.t.name
+    p.next()?
+    id
+}
+
+/// Takes one sign off a token such as `>>`.
+priv fn P.split(mut p: P) fails { Stop } {
+    let at = p.t.start + 1
+    p.prev = at
+    p.t = p.scan(at)?
+}
+
+priv fn P.expect_gt(mut p: P) fails { Stop } {
+    if p.t.k is .Gt | .GtEq | .Shr | .ShrEq | .UShr | .UShrEq { p.split()? } else { fail p.expected("\">\"") }
+}
+
+priv fn P.deep(mut p: P) fails { Stop } {
+    p.depth += 1
+    if p.depth > DEEPEST { fail Stop { at: p.t.start, text: "The code is nested too deeply" } }
+}
+
+// ---- Changes
+
+priv fn P.put(mut p: P, s: u64, e: u64, move text: str) {
+    let seq = p.edits.len()
+    p.edits.push(Edit { s, e, text, right: false, seq })
+}
+
+priv fn P.blank(mut p: P, s: u64, e: u64) { if e > s { p.put(s, e, "") } }
+
+/// Blanks a statement or a class member. If the one before has no semicolon, what follows must not be read as its rest.
+priv fn P.drop(mut p: P, s: u64, e: u64, hazard: bool) { p.put(s, e, if hazard { ";" } else { "" }) }
+
+priv fn P.mark(p: P) -> Mark {
+    Mark {
+        t: p.t, prev: p.prev, asi: p.asi, open_at: p.open_at, scope: p.scope, space: p.space, depth: p.depth
+        in_async: p.in_async, in_gen: p.in_gen, top: p.top, cond: p.cond, no_in: p.no_in, no_cond: p.no_cond, ambient: p.ambient
+        edits: p.edits.len(), refs: p.refs.len(), decls: p.decls.len(), spaces: p.spaces.len(), members: p.members.len(), specs: p.specs.len(), imports: p.imports.len(), aliases: p.aliases.len()
+        outs: p.outs.len(), agains: p.agains.len(), gives: p.gives.len(), targets: p.targets.len(), supers: p.supers.len(), props: p.props.len(), commons: p.commons.len(), listed: p.listed.len(), open_braces: p.open_braces
+    }
+}
+
+/// Forgets what was found since the mark, as for a declaration that only has types.
+priv fn P.forget(mut p: P, m: Mark) {
+    p.edits.truncate(m.edits)
+    p.refs.truncate(m.refs)
+    p.decls.truncate(m.decls)
+    p.spaces.truncate(m.spaces)
+    p.members.truncate(m.members)
+    p.specs.truncate(m.specs)
+    p.imports.truncate(m.imports)
+    p.aliases.truncate(m.aliases)
+    p.outs.truncate(m.outs)
+    p.agains.truncate(m.agains)
+    p.gives.truncate(m.gives)
+    p.targets.truncate(m.targets)
+    p.supers.truncate(m.supers)
+    p.props.truncate(m.props)
+    p.commons.truncate(m.commons)
+    p.listed.truncate(m.listed)
+}
+
+priv fn P.back(mut p: P, m: Mark) {
+    p.forget(m)
+    p.t = m.t
+    p.prev = m.prev
+    p.asi = m.asi
+    p.open_at = m.open_at
+    p.scope = m.scope
+    p.space = m.space
+    p.depth = m.depth
+    p.in_async = m.in_async
+    p.in_gen = m.in_gen
+    p.top = m.top
+    p.cond = m.cond
+    p.no_in = m.no_in
+    p.no_cond = m.no_cond
+    p.open_braces = m.open_braces
+    p.ambient = m.ambient
+}
+
+/// Inside brackets, the rules of what is around them don't hold.
+priv fn P.enter(mut p: P) -> Bits {
+    let b = Bits { cond: p.cond, no_in: p.no_in, no_cond: p.no_cond }
+    p.cond = false
+    p.no_in = false
+    p.no_cond = false
+    b
+}
+
+priv fn P.leave(mut p: P, b: Bits) {
+    p.cond = b.cond
+    p.no_in = b.no_in
+    p.no_cond = b.no_cond
+}
+
+priv fn P.new_scope(mut p: P, function: bool, space: u32) -> u32 {
+    p.scopes.push(Scope { up: p.scope, function, space })
+    p.scopes.len().to_u32() - 1
+}
+
+priv fn P.declare(mut p: P, scope: u32, name: u32, what: What, id: u32) { p.decls.push(Decl { scope, name, what, id }) }
+
+/// The scope of the function, where a `var` goes.
+priv fn P.var_scope(p: P) -> u32 {
+    let s = p.scope
+    while !p.scopes[s.to_u64()].function { s = p.scopes[s.to_u64()].up }
+    s
+}
+
+priv fn P.use_name(mut p: P, at: u64, name: u32, flags: u32) -> u32 {
+    let semi = if at == p.open_at { SEMI } else { 0 }
+    let r = p.refs.len().to_u32()
+    p.refs.push(Ref { at, name, scope: p.scope, flags: flags | semi, dot: NONE, dot_end: 0 })
+    if name == MODULE || name == EXPORTS { p.commons.push(r) }
+    r
+}
+
+/// The end of a statement: a semicolon, or none where JavaScript adds one.
+priv fn P.semicolon(mut p: P) fails { Stop } {
+    if p.t.k == .Semi {
+        p.next()?
+        return
+    }
+    if p.t.k is .RBrace | .End || p.t.nl {
+        p.asi = p.prev
+        // `x as T` before a line that starts with `(`: once the type is gone, the lines would be one statement.
+        let n = p.edits.len()
+        if p.t.k == .RBrace || p.t.k == .End || n == 0 { return }
+        if p.edits[n - 1].e == p.prev && p.edits[n - 1].text == "" { p.edits[n - 1].text = ";" }
+        return
+    }
+    fail p.expected("\";\"")
+}
+
+// ---- Types. Nothing in them is kept, so they are only read to their end.
+
+/// A type annotation at a `:`.
+priv fn P.annotation(mut p: P) fails { Stop } {
+    let s = p.t.start
+    p.next()?
+    let b = p.enter()
+    p.ty()?
+    p.leave(b)
+    p.blank(s, p.prev)
+}
+
+priv fn P.inner_type(mut p: P) fails { Stop } {
+    let b = p.enter()
+    p.ty()?
+    p.leave(b)
+}
+
+priv fn P.ty(mut p: P) fails { Stop } {
+    p.deep()?
+    p.union()?
+    while !p.no_cond && p.kw(EXTENDS) && !p.t.nl {
+        p.next()?
+        p.no_cond = true
+        p.ty()?
+        p.no_cond = false
+        p.expect(.Question, "?")?
+        p.ty()?
+        p.expect(.Colon, ":")?
+        p.union()?
+    }
+    p.depth -= 1
+}
+
+priv fn P.union(mut p: P) fails { Stop } {
+    if p.t.k is .Or | .And { p.next()? }
+    p.operand()?
+    while p.t.k is .Or | .And {
+        p.next()?
+        p.operand()?
+    }
+}
+
+priv fn P.operand(mut p: P) fails { Stop } {
+    while p.t.k == .Name && (p.t.name == KEYOF || p.t.name == UNIQUE || p.t.name == READONLY) {
+        let after = p.peek()?
+        if !(after.k is .Name | .LParen | .LBracket | .LBrace | .Str | .Num | .Tpl | .TplHead) || after.nl || (after.k == .Name && after.name == EXTENDS) { break }
+        p.next()?
+    }
+    match p.t.k {
+        .Name => {
+            if p.named_type()? { return }
+        }
+        .Str | .Num | .Big | .Tpl => p.next()?
+        .TplHead => p.template(true)?
+        .Minus => {
+            p.next()?
+            if !(p.t.k is .Num | .Big) { fail p.unexpected() }
+            p.next()?
+        }
+        .LParen => {
+            if p.function_ahead()? {
+                p.type_params_list()?
+                p.expect(.Arrow, "=>")?
+                p.inner_type()?
+                return
+            }
+            p.next()?
+            p.inner_type()?
+            p.expect(.RParen, ")")?
+        }
+        .Lt | .Shl => {
+            p.type_params()?
+            p.type_params_list()?
+            p.expect(.Arrow, "=>")?
+            p.inner_type()?
+            return
+        }
+        .LBracket => p.tuple()?
+        .LBrace => p.object_type()?
+        _ => fail p.unexpected()
+    }
+    while p.t.k == .LBracket && !p.t.nl {
+        p.next()?
+        if p.t.k != .RBracket { p.inner_type()? }
+        p.expect(.RBracket, "]")?
+    }
+}
+
+/// A type that starts with a word. Whether it can't be followed by `[]`.
+priv fn P.named_type(mut p: P) -> bool fails { Stop } {
+    let id = p.t.name
+    if id == INFER {
+        let after = p.peek()?
+        if after.k == .Name && !after.nl {
+            p.next()?
+            p.next()?
+            if p.kw(EXTENDS) {
+                // `infer U extends V`, unless this is the `extends` of a condition.
+                let m = p.mark()
+                p.quiet += 1
+                let outer = p.no_cond
+                let ok = try {
+                    p.next()?
+                    p.no_cond = true
+                    p.ty()?
+                    p.no_cond = outer
+                    outer || p.t.k != .Question
+                } catch { _ => false }
+                p.quiet -= 1
+                if !ok { p.back(m) }
+            }
+            return true
+        }
+    }
+    if id == ASSERTS {
+        let after = p.peek()?
+        if after.k == .Name && !after.nl && after.name != EXTENDS && after.name != IS {
+            p.next()?
+            p.next()?
+            if p.kw(IS) {
+                p.next()?
+                p.ty()?
+            }
+            return true
+        }
+    }
+    if id == ABSTRACT {
+        let after = p.peek()?
+        if after.k == .Name && after.name == NEW { p.next()? }
+    }
+    if p.kw(NEW) {
+        p.next()?
+        if p.t.k is .Lt | .Shl { p.type_params()? }
+        p.type_params_list()?
+        p.expect(.Arrow, "=>")?
+        p.inner_type()?
+        return true
+    }
+    if id == TYPEOF {
+        p.next()?
+        if p.t.k != .Name { fail p.expected("identifier") }
+    }
+    if p.kw(IMPORT) {
+        p.next()?
+        if p.kw(TYPEOF) { p.next()? }
+        p.expect(.LParen, "(")?
+        p.inner_type()?
+        if p.eat(.Comma)? && p.t.k != .RParen {
+            p.inner_type()?
+            let _ = p.eat(.Comma)?
+        }
+        p.expect(.RParen, ")")?
+    } else {
+        let n = p.t.name
+        if n < RESERVED && n != VOID && n != NULL && n != TRUE && n != FALSE && n != THIS && n != CONST { fail p.unexpected() }
+        p.next()?
+    }
+    if p.kw(IS) && !p.t.nl {
+        p.next()?
+        p.ty()?
+        return true
+    }
+    let dotted = false
+    while p.t.k is .Dot | .OptDot {
+        dotted = true
+        p.next()?
+        if !(p.t.k is .Name | .Private) { fail p.expected("identifier") }
+        p.next()?
+    }
+    let builtin = !dotted && ((id >= ANY && id <= UNDEFINED) || (id < RESERVED && id != TYPEOF && id != IMPORT))
+    if p.t.k is .Lt | .Shl && !p.t.nl && !builtin { p.type_args(false)? }
+    false
+}
+
+/// `<A, B>` after a name. `alone`: its `>` can't be part of another sign, as in `a < b >= c`.
+priv fn P.type_args(mut p: P, alone: bool) fails { Stop } {
+    p.open_args.push(p.t.start)
+    if p.t.k == .Shl { p.split()? } else { p.next()? }
+    while true {
+        p.inner_type()?
+        if !p.eat(.Comma)? { break }
+    }
+    if alone { p.expect(.Gt, ">")? } else { p.expect_gt()? }
+    let _ = p.open_args.try_pop()
+}
+
+/// `<const T extends U = V>` before parameters or the body of a type.
+priv fn P.type_params(mut p: P) fails { Stop } {
+    if p.t.k == .Shl { p.split()? } else { p.next()? }
+    while p.t.k == .Name {
+        while p.kw(CONST) || p.kw(IN) || p.kw(OUT) {
+            if p.kw(OUT) {
+                let after = p.peek()?
+                if after.k != .Name || after.name == EXTENDS { break }
+            }
+            p.next()?
+        }
+        let _ = p.expect_name()?
+        if p.kw(EXTENDS) {
+            p.next()?
+            p.inner_type()?
+        }
+        if p.eat(.Eq)? { p.inner_type()? }
+        if !p.eat(.Comma)? { break }
+    }
+    if p.t.k == .Comma { fail p.expected("identifier") }
+    p.expect_gt()?
+}
+
+/// Whether the `(` here starts the parameters of a function type.
+priv fn P.function_ahead(mut p: P) -> bool fails { Stop } {
+    let m = p.mark()
+    p.next()?
+    let yes = if p.t.k is .RParen | .Dots { true } else {
+        p.quiet += 1
+        let ok = try {
+            p.type_binding()?
+            if p.t.k is .Colon | .Comma | .Question | .Eq { true } else if p.t.k == .RParen {
+                p.next()?
+                p.t.k == .Arrow
+            } else { false }
+        } catch { _ => false }
+        p.quiet -= 1
+        ok
+    }
+    p.back(m)
+    yes
+}
+
+/// A parameter's name or pattern in a type.
+priv fn P.type_binding(mut p: P) fails { Stop } {
+    p.deep()?
+    if p.t.k == .Name {
+        p.next()?
+    } else if p.t.k == .LBracket {
+        p.next()?
+        while p.t.k != .RBracket {
+            let _ = p.eat(.Dots)?
+            if p.t.k != .Comma { p.type_binding()? }
+            if !p.eat(.Comma)? { break }
+        }
+        p.expect(.RBracket, "]")?
+    } else if p.t.k == .LBrace {
+        p.next()?
+        while p.t.k != .RBrace {
+            let _ = p.eat(.Dots)?
+            if !(p.t.k is .Name | .Str | .Num) { fail p.expected("identifier") }
+            p.next()?
+            if p.eat(.Colon)? { p.type_binding()? }
+            if !p.eat(.Comma)? { break }
+        }
+        p.expect(.RBrace, "}")?
+    } else { fail p.expected("identifier") }
+    p.depth -= 1
+}
+
+/// The parameters of a function type or signature.
+priv fn P.type_params_list(mut p: P) fails { Stop } {
+    p.expect(.LParen, "(")?
+    while p.t.k != .RParen {
+        let _ = p.eat(.Dots)?
+        p.type_binding()?
+        let _ = p.eat(.Question)?
+        if p.eat(.Colon)? { p.inner_type()? }
+        if !p.eat(.Comma)? { break }
+    }
+    p.expect(.RParen, ")")?
+}
+
+priv fn P.tuple(mut p: P) fails { Stop } {
+    p.next()?
+    while p.t.k != .RBracket {
+        let _ = p.eat(.Dots)?
+        if p.t.k == .Name {
+            // `name: T` or `name?: T`
+            let after = p.peek()?
+            if after.k == .Colon {
+                p.next()?
+                p.next()?
+            } else if after.k == .Question && p.scan(after.end)?.k == .Colon {
+                p.next()?
+                p.next()?
+                p.next()?
+            }
+        }
+        p.inner_type()?
+        let _ = p.eat(.Question)?
+        if !p.eat(.Comma)? { break }
+    }
+    p.expect(.RBracket, "]")?
+}
+
+/// The members of an interface, an object type or a mapped type.
+priv fn P.object_type(mut p: P) fails { Stop } {
+    p.expect(.LBrace, "{")?
+    while p.t.k != .RBrace {
+        if p.t.k is .Plus | .Minus { p.next()? }
+        // `readonly`, `get` and `set` before a name, and the name itself.
+        let key = false
+        while p.t.k is .Name | .Str | .Num | .Big | .Private {
+            if key && p.t.nl { break }
+            p.next()?
+            key = true
+        }
+        if p.t.k == .LBracket && !(key && p.t.nl) {
+            p.index()?
+            key = true
+        }
+        if p.t.k is .Plus | .Minus {
+            p.next()?
+            p.expect(.Question, "?")?
+        } else if p.t.k is .Question | .Not { p.next()? }
+        let call = false
+        if p.t.k is .Lt | .Shl {
+            p.type_params()?
+            call = true
+        }
+        if p.t.k == .LParen {
+            p.type_params_list()?
+        } else if call { fail p.expected("\"(\"") } else if !key { fail p.unexpected() }
+        if p.eat(.Colon)? { p.inner_type()? }
+        if p.t.k is .Semi | .Comma {
+            p.next()?
+        } else if p.t.k != .RBrace && !p.t.nl { fail p.expected("\";\"") }
+    }
+    p.next()?
+}
+
+/// `[key: string]`, `[K in T as U]`, `[Symbol.iterator]` in a type.
+priv fn P.index(mut p: P) fails { Stop } {
+    p.next()?
+    let after = if p.t.k == .Name { p.peek()? } else { p.t }
+    if p.t.k == .Name && after.k == .Colon {
+        p.next()?
+        p.next()?
+        p.inner_type()?
+    } else if p.t.k == .Name && after.k == .Name && after.name == IN {
+        p.next()?
+        p.next()?
+        p.inner_type()?
+        if p.kw(AS) {
+            p.next()?
+            p.inner_type()?
+        }
+    } else {
+        let m = p.mark()
+        let b = p.enter()
+        let _ = p.assign()?
+        p.leave(b)
+        p.forget(m)
+    }
+    p.expect(.RBracket, "]")?
+}
+
+// ---- Expressions
+
+priv fn P.plain(p: P, s: u64) -> Ex { Ex { k: .Other, r: NONE, low: 20, s } }
+
+priv fn P.expr(mut p: P) -> Ex fails { Stop } {
+    let base = p.targets.len()
+    let e = p.assign()?
+    p.targets.truncate(base)
+    if p.t.k != .Comma { return e }
+    while p.eat(.Comma)? {
+        let _ = p.assign()?
+        p.targets.truncate(base)
+    }
+    Ex { k: .Other, r: NONE, low: 0, s: e.s }
+}
+
+/// An expression inside brackets of any kind.
+priv fn P.inner(mut p: P) -> Ex fails { Stop } {
+    let b = p.enter()
+    let e = p.expr()?
+    p.leave(b)
+    e
+}
+
+/// One element of a list, an initial value, the body of an arrow function. What it could declare as a parameter is in
+/// `targets` afterwards.
+priv fn P.assign(mut p: P) -> Ex fails { Stop } {
+    p.deep()?
+    let base = p.targets.len()
+    let e = p.assigned(base)?
+    if e.k == .Name { p.targets.push(e.r) } else if !(e.k is .Pattern | .Default) { p.targets.truncate(base) }
+    p.depth -= 1
+    e
+}
+
+priv fn P.assigned(mut p: P, base: u64) -> Ex fails { Stop } {
+    let s = p.t.start
+    if p.kw(YIELD) && p.in_gen {
+        p.next()?
+        if p.t.nl || p.t.k is .RParen | .RBracket | .RBrace | .Comma | .Semi | .Colon | .End || p.kw(IN) || p.kw(OF) { return p.plain(s) }
+        let _ = p.eat(.Star)?
+        let _ = p.assign()?
+        return Ex { k: .Other, r: NONE, low: 0, s }
+    }
+    let e = p.binary(0)?
+    if e.k == .Arrow { return e }
+    if p.t.k == .Eq {
+        if e.k == .Dotted { p.refs[e.r.to_u64()].dot = NONE }
+        p.next()?
+        if e.k == .Name { p.targets.push(e.r) }
+        let n = p.targets.len()
+        let _ = p.assign()?
+        p.targets.truncate(n)
+        return Ex { k: if e.k is .Name | .Pattern { .Default } else { .Other }, r: NONE, low: 0, s }
+    }
+    if p.t.k is .Change | .ShlEq | .ShrEq | .UShrEq | .SlashEq {
+        if e.k == .Dotted { p.refs[e.r.to_u64()].dot = NONE }
+        p.next()?
+        let _ = p.assign()?
+        return Ex { k: .Other, r: NONE, low: 0, s }
+    }
+    if p.t.k == .Question {
+        // A parameter that may be left out: `(a?: T, b?) =>`.
+        if p.peek()?.k is .Colon | .Comma | .RParen | .Eq { return e }
+        p.next()?
+        let b = p.enter()
+        p.cond = true
+        let _ = p.assign()?
+        p.leave(b)
+        p.expect(.Colon, ":")?
+        let _ = p.assign()?
+        p.targets.truncate(base)
+        return Ex { k: .Other, r: NONE, low: 0, s }
+    }
+    e
+}
+
+/// How strongly the operator here binds. 0 if it is none.
+priv fn P.strength(p: P) -> u32 {
+    match p.t.k {
+        .Coal => 1
+        .OrOr => 3
+        .AndAnd => 4
+        .Or => 5
+        .Xor => 6
+        .And => 7
+        .EqEq | .EqEqEq | .NotEq | .NotEqEq => 8
+        .Lt | .LtEq | .Gt | .GtEq => 10
+        .Shl | .Shr | .UShr => 11
+        .Plus | .Minus => 12
+        .Star | .Slash | .Percent => 13
+        .StarStar => 15
+        .Name => if p.t.name == INSTANCEOF { 10 } else if p.t.name == IN { if p.no_in { 0 } else { 10 } } else if (p.t.name == AS || p.t.name == SATISFIES) && !p.t.nl { 10 } else { 0 }
+        _ => 0
+    }
+}
+
+priv fn P.binary(mut p: P, level: u32) -> Ex fails { Stop } {
+    let left = p.unary(level)?
+    if left.k == .Arrow { return left }
+    let typed: u64 = NOWHERE // the end of the operand of an `as`
+    while true {
+        let n = p.strength()
+        if n == 0 || n <= level { break }
+        if p.kw(AS) || p.kw(SATISFIES) {
+            if typed == NOWHERE { typed = p.prev }
+            let s = p.t.start
+            p.next()?
+            p.inner_type()?
+            p.blank(s, p.prev)
+            left = Ex { k: if left.k == .Name { .Paren } else { .Other }, r: left.r, low: left.low, s: left.s }
+            continue
+        }
+        if typed != NOWHERE && n > left.low {
+            // `a + b as T * c` is `(a + b) * c`.
+            p.put(left.s, left.s, "(")
+            p.put(typed, typed, ")")
+        }
+        typed = NOWHERE
+        p.next()?
+        p.deep()?
+        let _ = p.binary(if n == 15 { 14 } else { n })?
+        p.depth -= 1
+        left = Ex { k: .Other, r: NONE, low: n, s: left.s }
+    }
+    left
+}
+
+priv fn P.unary(mut p: P, level: u32) -> Ex fails { Stop } {
+    let s = p.t.start
+    let wraps: u64 = 0
+    let signs = false
+    let e = loop {
+        match p.t.k {
+            .Plus | .Minus | .Not | .Tilde | .Inc | .Dec => {
+                signs = true
+                p.next()?
+                continue
+            }
+            .Lt | .Shl => {
+                if p.t.k == .Lt && level == 0 && !signs {
+                    if p.generic_arrow()? is .Some(e) { break e }
+                }
+                // `<T>x`
+                let from = p.t.start
+                p.next()?
+                p.inner_type()?
+                p.expect_gt()?
+                let wrap = (s == p.lead && (p.t.k == .LBrace || p.kw(FUNCTION) || p.kw(CLASS) || p.kw(ASYNC))) || p.breaks(from, p.t.start)
+                p.put(from, p.prev, if wrap { "(" } else { "" })
+                if wrap { wraps += 1 }
+                continue
+            }
+            .Name => {
+                let id = p.t.name
+                if id == TYPEOF || id == VOID || id == DELETE {
+                    signs = true
+                    p.next()?
+                    continue
+                }
+                if id == AWAIT {
+                    if p.in_async || p.top {
+                        if p.top && p.format == .CommonJS { fail Stop { at: p.t.start, text: "Top-level await is currently not supported with the \"cjs\" output format" } }
+                        signs = true
+                        p.next()?
+                        continue
+                    }
+                    let after = p.peek()?
+                    if !after.nl && (after.k is .Num | .Str | .Tpl | .TplHead | .LBrace || (after.k == .Name && after.name != IN && after.name != INSTANCEOF && after.name != AS && after.name != OF && after.name != SATISFIES)) {
+                        fail Stop { at: p.t.start, text: "\"await\" can only be used inside an \"async\" function" }
+                    }
+                }
+            }
+            _ => {}
+        }
+        break p.postfix(level == 0 && !signs)?
+    }
+    for _ in 0..wraps { p.put(p.prev, p.prev, ")") }
+    if signs { return Ex { k: .Other, r: NONE, low: 14, s } }
+    if e.s != s { return Ex { k: if e.k == .Arrow { .Arrow } else if e.k is .Name | .Paren { .Paren } else { .Other }, r: e.r, low: e.low, s } }
+    e
+}
+
+/// Whether there is a line break in the range.
+priv fn P.breaks(p: P, s: u64, e: u64) -> bool {
+    for i in s..e { if p.src[i] == '\n' || p.src[i] == '\r' { return true } }
+    false
+}
+
+/// `<T>(x: T) => x`, or `<T>(x)` for a type that reads like a parameter: both begin alike, and only the `<T>` goes.
+priv fn P.generic_arrow(mut p: P) -> Option<Ex> fails { Stop } {
+    let m = p.mark()
+    let s = p.t.start
+    p.quiet += 1
+    let ok = try {
+        p.type_params()?
+        p.t.k == .LParen
+    } catch { _ => false }
+    p.quiet -= 1
+    if !ok {
+        p.back(m)
+        return .None
+    }
+    p.blank_params(s)
+    let e = p.paren(true, false)?
+    if e.k == .Arrow { return .Some(e) }
+    let base = p.targets.len()
+    let e = p.suffix(e, true)?
+    p.targets.truncate(base)
+    .Some(Ex { k: .Other, r: NONE, low: e.low, s })
+}
+
+/// Blanks type parameters before a `(`. The `(` moves to their place if there is a line break between, since `return` and
+/// `async` need what follows in the same line.
+priv fn P.blank_params(mut p: P, s: u64) {
+    if p.breaks(s, p.t.start) {
+        p.put(s, p.prev, "(")
+        p.blank(p.t.start, p.t.end)
+    } else { p.blank(s, p.prev) }
+}
+
+priv fn P.postfix(mut p: P, arrows: bool) -> Ex fails { Stop } {
+    let s = p.t.start
+    let e = p.primary(arrows)?
+    if e.k == .Arrow { return e }
+    let e = p.suffix(e, true)?
+    if p.t.k is .Inc | .Dec && !p.t.nl {
+        if e.k == .Dotted { p.refs[e.r.to_u64()].dot = NONE }
+        p.next()?
+        return p.plain(s)
+    }
+    e
+}
+
+/// `.x`, `[x]`, `(x)`, `!` and the like after an expression.
+priv fn P.suffix(mut p: P, from: Ex, calls: bool) -> Ex fails { Stop } {
+    let e = from
+    while true {
+        match p.t.k {
+            .Dot => {
+                p.next()?
+                if !(p.t.k is .Name | .Private) { fail p.expected("identifier") }
+                if e.k == .Name && p.t.k == .Name {
+                    p.refs[e.r.to_u64()].dot = p.t.name
+                    p.refs[e.r.to_u64()].dot_end = p.t.end
+                    e = Ex { k: .Dotted, r: e.r, low: 20, s: e.s }
+                } else { e = p.plain(e.s) }
+                p.next()?
+            }
+            .OptDot => {
+                if !calls { fail p.unexpected() }
+                p.next()?
+                if p.t.k is .Name | .Private {
+                    p.next()?
+                    e = p.plain(e.s)
+                } else if p.t.k is .Lt | .Shl {
+                    let s = p.t.start
+                    p.type_args(true)?
+                    p.blank(s, p.prev)
+                    if p.t.k != .LParen { fail p.expected("\"(\"") }
+                    p.called(e, CALL)
+                    p.args()?
+                    e = p.plain(e.s)
+                } else if p.t.k == .LParen {
+                    p.called(e, CALL)
+                    p.args()?
+                    e = p.plain(e.s)
+                } else if p.t.k == .LBracket {
+                    p.next()?
+                    let _ = p.inner()?
+                    p.expect(.RBracket, "]")?
+                    e = p.plain(e.s)
+                } else { fail p.unexpected() }
+            }
+            .LBracket => {
+                p.next()?
+                let key = p.t
+                let _ = p.inner()?
+                if e.k == .Name && key.k == .Str && p.prev == key.end && p.at(key.end - 2) != '\\' {
+                    let r = e.r.to_u64()
+                    p.refs[r].dot = p.intern(key.start + 1, key.end - 1)
+                    p.refs[r].dot_end = p.t.end
+                    e = Ex { k: .Dotted, r: e.r, low: 20, s: e.s }
+                } else { e = p.plain(e.s) }
+                p.expect(.RBracket, "]")?
+            }
+            .LParen => {
+                if !calls { return e }
+                p.called(e, CALL)
+                p.args()?
+                e = p.plain(e.s)
+            }
+            .Tpl => {
+                p.called(e, TAG)
+                p.next()?
+                e = p.plain(e.s)
+            }
+            .TplHead => {
+                p.called(e, TAG)
+                p.template(false)?
+                e = p.plain(e.s)
+            }
+            .Not => {
+                if p.t.nl { return e }
+                let s = p.t.start
+                p.next()?
+                p.blank(s, p.prev)
+            }
+            .Lt | .Shl => {
+                if !p.try_type_args() { return e }
+                if e.k == .Name || e.k == .Paren { e = Ex { k: .Paren, r: e.r, low: 20, s: e.s } } else { e = p.plain(e.s) }
+                if !calls && p.t.k == .LParen { return e }
+            }
+            _ => return e
+        }
+    }
+    e
+}
+
+priv fn P.called(mut p: P, e: Ex, how: u32) {
+    if e.k is .Name | .Paren && e.r != NONE { p.refs[e.r.to_u64()].flags |= how }
+}
+
+/// The type arguments of `f<T>(x)`, if the `<` here isn't a comparison.
+priv fn P.try_type_args(mut p: P) -> bool {
+    let s = p.t.start
+    if p.not_args.contains(s) { return false }
+    let m = p.mark()
+    let base = p.open_args.len()
+    p.quiet += 1
+    let read = try {
+        p.type_args(true)?
+        true
+    } catch { _ => false }
+    let ok = read && (p.after_type_args() catch { _ => false })
+    p.quiet -= 1
+    if ok {
+        p.blank(s, p.prev)
+        return true
+    }
+    // The lists that were open when it failed can't be read as types from their own `<` either.
+    let _ = p.not_args.insert(s)
+    for i in base..p.open_args.len() { let _ = p.not_args.insert(p.open_args[i]) }
+    p.open_args.truncate(base)
+    p.back(m)
+    false
+}
+
+/// Whether type arguments can end before this token, by TypeScript's rules.
+priv fn P.after_type_args(mut p: P) -> bool fails { Stop } {
+    match p.t.k {
+        .LParen | .Tpl | .TplHead => return true
+        .Lt | .Gt | .Plus | .Minus | .GtEq | .Shr | .ShrEq | .UShr | .UShrEq => return false
+        _ => {}
+    }
+    if p.t.nl { return true }
+    match p.t.k {
+        .Coal | .OrOr | .AndAnd | .Or | .Xor | .And | .EqEq | .EqEqEq | .NotEq | .NotEqEq | .LtEq | .Shl | .Star | .Slash | .Percent | .StarStar => true
+        .Num | .Big | .Str | .LBracket | .LBrace | .SlashEq | .Tilde | .Not | .Inc | .Dec | .Private | .At => false
+        .Name => {
+            let id = p.t.name
+            if id == IN || id == INSTANCEOF || id == AS || id == SATISFIES { return true }
+            if id == IMPORT { return !(p.peek()?.k is .LParen | .Lt | .Dot) }
+            id < RESERVED && id != THIS && id != SUPER && id != NULL && id != TRUE && id != FALSE && id != FUNCTION && id != CLASS && id != NEW && id != DELETE && id != TYPEOF && id != VOID
+        }
+        _ => true
+    }
+}
+
+priv fn P.args(mut p: P) fails { Stop } {
+    let b = p.enter()
+    let base = p.targets.len()
+    p.next()?
+    while p.t.k != .RParen {
+        let _ = p.eat(.Dots)?
+        let _ = p.assign()?
+        p.targets.truncate(base)
+        if !p.eat(.Comma)? { break }
+    }
+    p.expect(.RParen, ")")?
+    p.leave(b)
+}
+
+/// From the first piece of a template to its end. In a type, types stand between the pieces.
+priv fn P.template(mut p: P, types: bool) fails { Stop } {
+    while true {
+        p.next()?
+        if types { p.inner_type()? } else { let _ = p.inner()? }
+        if p.t.k != .RBrace { fail p.expected("\"}\"") }
+        let (e, whole) = p.template_end(p.t.start + 1)?
+        p.t.end = e
+        if whole { break }
+    }
+    p.next()?
+}
+
+priv fn P.primary(mut p: P, arrows: bool) -> Ex fails { Stop } {
+    let s = p.t.start
+    match p.t.k {
+        .Name => {}
+        .Num | .Big | .Str | .Tpl => {
+            p.next()?
+            return p.plain(s)
+        }
+        .TplHead => {
+            p.template(false)?
+            return p.plain(s)
+        }
+        .Slash | .SlashEq => {
+            p.regex()?
+            return p.plain(s)
+        }
+        .LParen => return p.paren(arrows, false)?
+        .LBracket => return p.array()?
+        .LBrace => return p.object()?
+        .Private => {
+            // `#x in y`
+            p.next()?
+            if !p.kw(IN) { fail p.expected("\"in\"") }
+            return p.plain(s)
+        }
+        .At => fail p.decorator()
+        _ => fail p.unexpected()
+    }
+    let id = p.t.name
+    if id < RESERVED {
+        if id == FUNCTION {
+            p.function(false, NOWHERE, false)?
+            return p.plain(s)
+        }
+        if id == CLASS {
+            p.class(false, NOWHERE, false)?
+            return p.plain(s)
+        }
+        if id == NEW { return p.new_object()? }
+        if id == IMPORT { return p.import_call()? }
+        if id == SUPER {
+            p.next()?
+            if p.t.k == .LParen {
+                p.supers.push(s)
+                p.args()?
+                p.super_end = p.prev
+            } else if !(p.t.k is .Dot | .LBracket) { fail p.unexpected() }
+            return p.plain(s)
+        }
+        if id != THIS && id != NULL && id != TRUE && id != FALSE { fail p.unexpected() }
+        p.next()?
+        return p.plain(s)
+    }
+    if id == ASYNC {
+        let after = p.peek()?
+        if !after.nl {
+            if after.k == .Name && after.name == FUNCTION {
+                p.function(false, NOWHERE, false)?
+                return p.plain(s)
+            }
+            if arrows && after.k == .Name && (after.name >= RESERVED) && after.name != AS && after.name != SATISFIES && p.scan(after.end)?.k == .Arrow {
+                p.next()?
+                let name = p.t.name
+                p.next()?
+                return p.simple_arrow(s, name, true)?
+            }
+            if after.k == .LParen || after.k == .Lt { if p.async_paren(s, arrows)? is .Some(e) { return e } }
+        }
+    }
+    p.next()?
+    if arrows && p.t.k == .Arrow && !p.t.nl { return p.simple_arrow(s, id, false)? }
+    Ex { k: .Name, r: p.use_name(s, id, 0), low: 20, s }
+}
+
+/// `async (x) => y` or a call of `async`.
+priv fn P.async_paren(mut p: P, s: u64, arrows: bool) -> Option<Ex> fails { Stop } {
+    let m = p.mark()
+    let r = p.use_name(s, ASYNC, CALL)
+    p.next()?
+    if p.t.k == .Lt {
+        let from = p.t.start
+        p.quiet += 1
+        let ok = try {
+            p.type_params()?
+            p.t.k == .LParen
+        } catch { _ => false }
+        p.quiet -= 1
+        if !ok {
+            p.back(m)
+            return .None
+        }
+        p.blank_params(from)
+    }
+    let e = p.paren(arrows, true)?
+    if e.k == .Arrow {
+        p.refs[r.to_u64()].flags |= DEAD
+        return .Some(Ex { k: .Arrow, r: NONE, low: 0, s })
+    }
+    .Some(p.plain(s))
+}
+
+priv fn P.simple_arrow(mut p: P, s: u64, name: u32, is_async: bool) -> Ex fails { Stop } {
+    if p.t.k != .Arrow { fail p.expected("\"=>\"") }
+    let outer = p.scope
+    p.scope = p.new_scope(true, NONE)
+    p.declare(p.scope, name, .Plain, 0)
+    p.arrow_body(is_async)?
+    p.scope = outer
+    Ex { k: .Arrow, r: NONE, low: 0, s }
+}
+
+/// From the `=>` on.
+priv fn P.arrow_body(mut p: P, is_async: bool) fails { Stop } {
+    let (was_async, was_gen, was_top) = (p.in_async, p.in_gen, p.top)
+    p.in_async = is_async
+    p.in_gen = false
+    p.top = false
+    p.next()?
+    if p.t.k == .LBrace {
+        p.body()?
+    } else {
+        p.lead = p.t.start
+        p.value()?
+    }
+    p.in_async = was_async
+    p.in_gen = was_gen
+    p.top = was_top
+}
+
+/// An expression in parentheses, the parameters of an arrow function with the function, or the arguments of `async`.
+/// Which one is only known after the `)`.
+priv fn P.paren(mut p: P, arrows: bool, is_async: bool) -> Ex fails { Stop } {
+    let outer = p.scope
+    let open = p.t.start
+    p.scope = p.new_scope(true, NONE)
+    let b = p.enter()
+    let base = p.targets.len()
+    p.next()?
+    let only: Option<Stop> = .None // what only parameters can have
+    let params = arrows
+    let count: u64 = 0
+    let last = p.plain(open)
+    while p.t.k != .RParen {
+        count += 1
+        if p.t.k == .Dots {
+            if only.is_none() && !is_async { only = .Some(p.unexpected()) }
+            p.next()?
+        }
+        if p.kw(THIS) && p.peek()?.k == .Colon {
+            let s = p.t.start
+            p.next()?
+            if only.is_none() { only = .Some(p.unexpected()) }
+            p.next()?
+            p.inner_type()?
+            let _ = p.eat(.Comma)?
+            p.blank(s, p.prev)
+            continue
+        }
+        last = p.assign()?
+        if p.t.k is .Question | .Colon {
+            if only.is_none() { only = .Some(p.unexpected()) }
+            let s = p.t.start
+            let _ = p.eat(.Question)?
+            if p.t.k == .Colon {
+                p.next()?
+                p.inner_type()?
+            }
+            p.blank(s, p.prev)
+            if p.eat(.Eq)? {
+                let n = p.targets.len()
+                let _ = p.assign()?
+                p.targets.truncate(n)
+            }
+        }
+        if !(last.k is .Name | .Pattern | .Default) { params = false }
+        if !p.eat(.Comma)? { break }
+        if p.t.k == .RParen && only.is_none() && !is_async { only = .Some(p.unexpected()) }
+    }
+    let close = p.t.start
+    p.expect(.RParen, ")")?
+    p.leave(b)
+    if params && p.t.k == .Arrow && !p.t.nl {
+        p.to_params(base)
+        p.arrow_body(is_async)?
+        p.scope = outer
+        return Ex { k: .Arrow, r: NONE, low: 0, s: open }
+    }
+    if params && p.t.k == .Colon && !p.not_arrow.contains(open) {
+        if p.typed_arrow(base, close, is_async, outer)? { return Ex { k: .Arrow, r: NONE, low: 0, s: open } }
+        let _ = p.not_arrow.insert(open)
+    }
+    p.scope = outer
+    p.targets.truncate(base)
+    if only is .Some(why) { fail Stop { at: why.at, text: why.text.clone() } }
+    if count == 0 && !is_async { fail p.expected("\"=>\"") }
+    Ex { k: .Paren, r: if count == 1 && last.k is .Name | .Paren { last.r } else { NONE }, low: 20, s: open }
+}
+
+/// What was read as expressions turns out to be parameters.
+priv fn P.to_params(mut p: P, base: u64) {
+    for i in base..p.targets.len() {
+        let r = p.targets[i].to_u64()
+        p.refs[r].flags |= DEAD
+        let name = p.refs[r].name
+        p.declare(p.scope, name, .Plain, 0)
+    }
+    p.targets.truncate(base)
+}
+
+/// Tries to read `: T => body` after a `)`. Between the `?` and `:` of a condition a `:` has to follow, or this one was it.
+priv fn P.typed_arrow(mut p: P, base: u64, close: u64, is_async: bool, outer: u32) -> bool fails { Stop } {
+    let m = p.mark()
+    let mine: Vec<u32> = []
+    for i in base..p.targets.len() { mine.push(p.targets[i]) }
+    let s = p.t.start
+    p.quiet += 1
+    let typed = try {
+        p.next()?
+        let b = p.enter()
+        p.ty()?
+        p.leave(b)
+        p.t.k == .Arrow && !p.t.nl
+    } catch { _ => false }
+    p.quiet -= 1
+    if !typed {
+        p.back(m)
+        return false
+    }
+    if p.breaks(close, p.t.start) {
+        // The `=>` has to stay in the line of the `)`.
+        p.blank(close, close + 1)
+        p.put(s, p.prev, ")")
+        let n = p.edits.len() - 1
+        p.edits[n].right = true
+    } else { p.blank(s, p.prev) }
+    p.to_params(base)
+    if !p.cond {
+        p.arrow_body(is_async)?
+        p.scope = outer
+        return true
+    }
+    let read = try {
+        p.arrow_body(is_async)?
+        p.t.k == .Colon
+    } catch { _ => false }
+    if read {
+        p.scope = outer
+        return true
+    }
+    p.back(m)
+    p.targets.truncate(base)
+    for r in mine {
+        p.refs[r.to_u64()].flags &= ~DEAD
+        p.targets.push(r)
+    }
+    false
+}
+
+priv fn P.array(mut p: P) -> Ex fails { Stop } {
+    let s = p.t.start
+    let b = p.enter()
+    let pattern = true
+    p.next()?
+    while p.t.k != .RBracket {
+        if p.eat(.Comma)? { continue }
+        let _ = p.eat(.Dots)?
+        let e = p.assign()?
+        if !(e.k is .Name | .Pattern | .Default) { pattern = false }
+        if p.t.k != .RBracket { p.expect_in(.Comma, "]")? }
+    }
+    p.leave(b)
+    p.next()?
+    Ex { k: if pattern { .Pattern } else { .Other }, r: NONE, low: 20, s }
+}
+
+/// A comma in a list that could also end here.
+priv fn P.expect_in(mut p: P, k: T, end: str) fails { Stop } {
+    if p.t.k != k { fail p.expected("\"$end\"") }
+    p.next()?
+}
+
+priv fn P.object(mut p: P) -> Ex fails { Stop } {
+    let s = p.t.start
+    let b = p.enter()
+    let pattern = true
+    p.next()?
+    while p.t.k != .RBrace {
+        if !p.property()? { pattern = false }
+        if p.t.k != .RBrace { p.expect_in(.Comma, "}")? }
+    }
+    p.leave(b)
+    p.next()?
+    Ex { k: if pattern { .Pattern } else { .Other }, r: NONE, low: 20, s }
+}
+
+/// A property of an object literal, which may turn out to be a pattern. Whether it can be.
+priv fn P.property(mut p: P) -> bool fails { Stop } {
+    if p.eat(.Dots)? { return p.assign()?.k is .Name | .Pattern }
+    let is_async = false
+    let star = false
+    if p.t.k == .Name && (p.t.name == GET || p.t.name == SET || p.t.name == ASYNC) {
+        let after = p.peek()?
+        if after.k is .Name | .Str | .Num | .Big | .LBracket | .Star {
+            is_async = p.t.name == ASYNC
+            p.next()?
+        }
+    }
+    if p.eat(.Star)? { star = true }
+    let key = p.t
+    p.key()?
+    if p.t.k is .LParen | .Lt | .Shl {
+        let f = p.tail(is_async, star, false)?
+        if !f.body { fail p.expected("\"{\"") }
+        return false
+    }
+    if p.eat(.Colon)? { return p.assign()?.k is .Name | .Pattern | .Default }
+    if key.k != .Name || key.name < RESERVED {
+        if key.k == .Name && !(p.t.k is .Comma | .RBrace) { fail p.expected("\"}\"") }
+        fail p.expected("\":\"")
+    }
+    p.targets.push(p.use_name(key.start, key.name, SHORT))
+    if p.eat(.Eq)? {
+        let n = p.targets.len()
+        let _ = p.assign()?
+        p.targets.truncate(n)
+    }
+    true
+}
+
+/// The name of a property or class member.
+priv fn P.key(mut p: P) fails { Stop } {
+    if p.t.k == .LBracket {
+        p.next()?
+        let base = p.targets.len()
+        let _ = p.inner()?
+        p.targets.truncate(base)
+        p.expect(.RBracket, "]")?
+        return
+    }
+    if !(p.t.k is .Name | .Str | .Num | .Big | .Private) { fail p.expected("identifier") }
+    p.next()?
+}
+
+priv fn P.new_object(mut p: P) -> Ex fails { Stop } {
+    let s = p.t.start
+    p.deep()?
+    p.next()?
+    if p.t.k == .Dot {
+        p.next()?
+        p.expect_kw(TARGET)?
+        p.depth -= 1
+        return p.plain(s)
+    }
+    let e = if p.kw(NEW) { p.new_object()? } else { p.primary(false)? }
+    let _ = p.suffix(e, false)?
+    if p.t.k == .LParen { p.args()? }
+    p.depth -= 1
+    p.plain(s)
+}
+
+/// `import(x)` or `import.meta`
+priv fn P.import_call(mut p: P) -> Ex fails { Stop } {
+    let s = p.t.start
+    p.next()?
+    if p.eat(.Dot)? {
+        if !p.kw(META) && p.t.k != .Name { fail p.expected("identifier") }
+        if p.kw(META) && p.format == .CommonJS { p.put(s, p.t.end, "Object({})") }
+        p.next()?
+        return p.plain(s)
+    }
+    if p.t.k != .LParen { fail p.expected("\"(\"") }
+    p.args()?
+    p.plain(s)
+}
+
+priv fn P.decorator(p: P) -> Stop { Stop { at: p.t.start, text: "Decorators are not supported" } }
+
+// ---- Functions and classes
+
+/// A function from its `async` or `function` on. Whether it has a body: without one it only declares types.
+priv fn P.function(mut p: P, statement: bool, export: u64, nameless: bool) -> bool fails { Stop } {
+    p.deep()?
+    let is_async = p.kw(ASYNC)
+    if is_async { p.next()? }
+    p.expect_kw(FUNCTION)?
+    let star = p.eat(.Star)?
+    let head = p.prev
+    let outer = p.scope
+    let name = NONE
+    if p.t.k == .Name && p.t.name >= RESERVED || (statement && !nameless) { name = p.expect_name()? }
+    if !statement {
+        p.scope = p.new_scope(false, NONE)
+        if name != NONE { p.declare(p.scope, name, .Plain, 0) }
+    }
+    let f = p.tail(is_async, star, false)?
+    p.scope = outer
+    if !f.body {
+        if !statement { fail p.expected("\"{\"") }
+        p.semicolon()?
+    } else if statement && name != NONE { p.declared(outer, name, export, false) }
+    p.last_name = name
+    p.last_head = head
+    p.depth -= 1
+    f.body
+}
+
+/// Declares a name of a statement, which may have an `export` before it.
+priv fn P.declared(mut p: P, scope: u32, name: u32, export: u64, variable: bool) {
+    let what: What = if export == NOWHERE || p.space == NONE { .Plain } else if variable { .NsVar } else { .NsOther }
+    p.declare(scope, name, what, p.space)
+    if export != NOWHERE && p.space == NONE && p.format == .CommonJS { p.export_name(name) }
+}
+
+priv fn P.export_name(mut p: P, name: u32) {
+    let text = p.name(name)
+    p.outs.push(Out { key: text.clone(), sort: text.clone(), local: text, use_at: NONE, from: NONE, source: "" })
+}
+
+/// Type parameters, parameters, the type of the result and the body.
+priv fn P.tail(mut p: P, is_async: bool, star: bool, constructs: bool) -> Fn fails { Stop } {
+    if p.t.k is .Lt | .Shl {
+        let s = p.t.start
+        p.type_params()?
+        p.blank(s, p.prev)
+    }
+    let outer = p.scope
+    let (was_async, was_gen, was_top) = (p.in_async, p.in_gen, p.top)
+    let b = p.enter()
+    p.scope = p.new_scope(true, NONE)
+    p.in_async = is_async
+    p.in_gen = star
+    p.top = false
+    let props = p.props.len()
+    let supers = p.supers.len()
+    p.params(constructs)?
+    if p.t.k == .Colon { p.annotation()? }
+    let body = p.t.k == .LBrace
+    if body {
+        if constructs { p.constructor_body(props, supers)? } else { p.body()? }
+    }
+    p.scope = outer
+    p.in_async = was_async
+    p.in_gen = was_gen
+    p.top = was_top
+    p.leave(b)
+    Fn { body, props }
+}
+
+priv fn P.params(mut p: P, constructs: bool) fails { Stop } {
+    p.expect(.LParen, "(")?
+    while p.t.k != .RParen {
+        if p.t.k == .At { fail p.decorator() }
+        if p.kw(THIS) {
+            let s = p.t.start
+            p.next()?
+            if p.t.k == .Colon {
+                p.next()?
+                p.inner_type()?
+            }
+            let _ = p.eat(.Comma)?
+            p.blank(s, p.prev)
+            continue
+        }
+        let property = false
+        while constructs && p.modifier() {
+            let after = p.peek()?
+            if !(after.k is .Name | .LBrace | .LBracket) { break }
+            property = true
+            p.blank(p.t.start, after.start)
+            p.next()?
+        }
+        let _ = p.eat(.Dots)?
+        if property {
+            if p.t.k != .Name { fail p.expected("identifier") }
+            p.props.push(p.t.name)
+        }
+        p.binding(p.scope, NOWHERE)?
+        p.optional()?
+        if p.t.k == .Colon { p.annotation()? }
+        if p.eat(.Eq)? { p.value()? }
+        if !p.eat(.Comma)? { break }
+    }
+    p.expect(.RParen, ")")?
+}
+
+/// One value, of which nothing becomes a parameter.
+priv fn P.value(mut p: P) fails { Stop } {
+    let base = p.targets.len()
+    let _ = p.assign()?
+    p.targets.truncate(base)
+}
+
+/// The `?` or `!` after a name.
+priv fn P.optional(mut p: P) fails { Stop } {
+    if p.t.k is .Question | .Not {
+        let s = p.t.start
+        p.next()?
+        p.blank(s, p.prev)
+    }
+}
+
+/// Whether TypeScript's word for a class member is here.
+priv fn P.modifier(p: P) -> bool {
+    if p.t.k != .Name { return false }
+    let id = p.t.name
+    id == PUBLIC || id == PRIVATE || id == PROTECTED || id == READONLY || id == OVERRIDE || id == ABSTRACT || id == DECLARE
+}
+
+priv fn P.body(mut p: P) fails { Stop } {
+    let b = p.enter()
+    p.expect(.LBrace, "{")?
+    p.open_braces += 1
+    let _ = p.statements(false)?
+    p.open_braces -= 1
+    p.expect(.RBrace, "}")?
+    p.leave(b)
+}
+
+/// The statements up to a `}` or the end. Whether any of them is code.
+priv fn P.statements(mut p: P, outer: bool) -> bool fails { Stop } {
+    let real = false
+    while !(p.t.k is .RBrace | .End) { if p.statement(outer)? { real = true } }
+    if p.t.k == .End && p.open_braces > 0 { fail p.unexpected() }
+    real
+}
+
+/// The body of a constructor. Its parameter properties are set at its start, or right after `super()`.
+priv fn P.constructor_body(mut p: P, props: u64, supers: u64) fails { Stop } {
+    p.expect(.LBrace, "{")?
+    let open = p.prev
+    let after: u64 = NOWHERE
+    let bare = false
+    while !(p.t.k is .RBrace | .End) {
+        let s = p.t.start
+        let calls = p.kw(SUPER)
+        let _ = p.statement(false)?
+        if calls && p.supers.len() == supers + 1 && p.supers[supers] == s {
+            if p.super_end == p.prev {
+                after = p.prev
+                bare = true
+            } else if p.src[p.prev - 1] == ';' && p.text(p.super_end, p.prev - 1).trim() == "" { after = p.prev }
+        }
+    }
+    p.expect(.RBrace, "}")?
+    let count = p.supers.len() - supers
+    if p.props.len() > props {
+        let text: str = ""
+        for i in props..p.props.len() {
+            let name = p.name(p.props[i])
+            text.push(" this.$name = $name;")
+        }
+        if count == 0 {
+            p.put(open, open, text)
+        } else if count == 1 && after != NOWHERE {
+            p.put(after, after, if bare { ";$text" } else { text })
+        } else {
+            // `super()` is called somewhere inside, so whatever calls it sets them.
+            p.put(open, open, " var __super = (...args) => { super(...args);$text return this; };")
+            for i in supers..p.supers.len() { p.put(p.supers[i], p.supers[i] + 5, "__super") }
+        }
+    }
+    p.supers.truncate(supers)
+}
+
+/// A name or pattern that declares variables in `scope`.
+priv fn P.binding(mut p: P, scope: u32, export: u64) fails { Stop } {
+    p.deep()?
+    if p.t.k == .LBracket {
+        p.next()?
+        while p.t.k != .RBracket {
+            if p.eat(.Comma)? { continue }
+            let _ = p.eat(.Dots)?
+            p.binding(scope, export)?
+            if p.eat(.Eq)? { p.bound_value()? }
+            if p.t.k != .RBracket { p.expect_in(.Comma, "]")? }
+        }
+        p.next()?
+    } else if p.t.k == .LBrace {
+        p.next()?
+        while p.t.k != .RBrace {
+            if p.eat(.Dots)? {
+                p.binding(scope, export)?
+            } else {
+                let key = p.t
+                p.key()?
+                if p.eat(.Colon)? { p.binding(scope, export)? } else {
+                    if key.k != .Name || key.name < RESERVED { fail p.expected("\":\"") }
+                    p.bind(scope, export, key, SHORT)
+                }
+                if p.eat(.Eq)? { p.bound_value()? }
+            }
+            if p.t.k != .RBrace { p.expect_in(.Comma, "}")? }
+        }
+        p.next()?
+    } else {
+        let t = p.t
+        let _ = p.expect_name()?
+        p.bind(scope, export, t, 0)
+    }
+    p.depth -= 1
+}
+
+priv fn P.bound_value(mut p: P) fails { Stop } {
+    let b = p.enter()
+    p.value()?
+    p.leave(b)
+}
+
+priv fn P.bind(mut p: P, scope: u32, export: u64, t: Tok, flags: u32) {
+    p.declared(scope, t.name, export, true)
+    if export != NOWHERE && p.space != NONE { let _ = p.use_name(t.start, t.name, flags) }
+}
+
+/// A class from its `class` on.
+priv fn P.class(mut p: P, statement: bool, export: u64, nameless: bool) fails { Stop } {
+    p.deep()?
+    p.expect_kw(CLASS)?
+    let head = p.prev
+    let outer = p.scope
+    let name = NONE
+    if (p.t.k == .Name && p.t.name >= RESERVED && p.t.name != IMPLEMENTS) || (statement && !nameless) { name = p.expect_name()? }
+    if statement {
+        if name != NONE { p.declared(outer, name, export, false) }
+    } else {
+        p.scope = p.new_scope(false, NONE)
+        if name != NONE { p.declare(p.scope, name, .Plain, 0) }
+    }
+    let b = p.enter()
+    if p.t.k is .Lt | .Shl {
+        let s = p.t.start
+        p.type_params()?
+        p.blank(s, p.prev)
+    }
+    if p.kw(EXTENDS) {
+        p.next()?
+        let base = p.targets.len()
+        let e = p.primary(false)?
+        let _ = p.suffix(e, true)?
+        p.targets.truncate(base)
+        if p.t.k is .Lt | .Shl {
+            let s = p.t.start
+            p.type_args(false)?
+            p.blank(s, p.prev)
+        }
+    }
+    if p.kw(IMPLEMENTS) {
+        let s = p.t.start
+        p.next()?
+        p.ty()?
+        while p.eat(.Comma)? { p.ty()? }
+        p.blank(s, p.prev)
+    }
+    p.expect(.LBrace, "{")?
+    let open = p.prev
+    let props = p.props.len()
+    while p.t.k != .RBrace {
+        if p.t.k == .Semi { p.next()? } else { p.member()? }
+    }
+    p.next()?
+    if p.props.len() > props {
+        let text: str = ""
+        for i in props..p.props.len() { text.push(" ${p.name(p.props[i])};") }
+        p.put(open, open, text)
+        p.props.truncate(props)
+    }
+    p.leave(b)
+    p.scope = outer
+    p.last_name = name
+    p.last_head = head
+    p.depth -= 1
+}
+
+priv fn P.member(mut p: P) fails { Stop } {
+    let hazard = p.asi == p.prev
+    let s = p.t.start
+    let m = p.mark()
+    if p.t.k == .At { fail p.decorator() }
+    if p.kw(STATIC) && p.peek()?.k == .LBrace {
+        p.next()?
+        let f = p.outside_functions()
+        p.body()?
+        p.back_inside(f)
+        return
+    }
+    let gone = false // only declares a type
+    let is_static = false
+    let is_async = false
+    let accessor: u64 = NOWHERE
+    while p.t.k == .Name {
+        let id = p.t.name
+        let types = p.modifier()
+        if !types && id != STATIC && id != ASYNC && id != GET && id != SET && id != ACCESSOR { break }
+        let after = p.peek()?
+        if !(after.k is .Name | .Str | .Num | .Big | .Private | .LBracket) && !(after.k == .Star && id != GET && id != SET) { break }
+        if after.nl && (id == ASYNC || id == ACCESSOR || id == DECLARE || id == ABSTRACT) { break }
+        if types {
+            p.drop(p.t.start, after.start, hazard && p.t.start == s)
+            if id == ABSTRACT || id == DECLARE { gone = true }
+        }
+        if id == STATIC { is_static = true }
+        if id == ASYNC { is_async = true }
+        if id == ACCESSOR { accessor = p.t.start }
+        p.next()?
+    }
+    if p.t.k == .LBracket {
+        let first = p.peek()?
+        if first.k == .Name && p.scan(first.end)?.k == .Colon {
+            // `[key: string]: T`
+            p.index()?
+            if p.t.k == .Colon { p.annotation()? }
+            p.semicolon()?
+            p.forget(m)
+            p.drop(s, p.prev, hazard)
+            return
+        }
+    }
+    let star = p.eat(.Star)?
+    let key = p.t
+    let constructs = !is_static && !star && !is_async && ((key.k == .Name && key.name == CONSTRUCTOR) || (key.k == .Str && p.text(key.start + 1, key.end - 1) == "constructor"))
+    p.key()?
+    p.optional()?
+    if p.t.k is .LParen | .Lt | .Shl {
+        let f = p.tail(is_async, star, constructs)?
+        if !f.body { p.semicolon()? }
+        if !f.body || gone {
+            p.forget(m)
+            p.drop(s, p.prev, hazard)
+        }
+        return
+    }
+    if p.t.k == .Colon { p.annotation()? }
+    if accessor != NOWHERE && !gone { p.accessor(accessor, key, is_static)? }
+    if p.eat(.Eq)? {
+        let f = p.outside_functions()
+        p.value()?
+        p.back_inside(f)
+    }
+    p.semicolon()?
+    if gone {
+        p.forget(m)
+        p.drop(s, p.prev, hazard)
+    }
+}
+
+@derive(Copy)
+priv struct Around { scope: u32, in_async: bool, in_gen: bool, top: bool }
+
+/// Enters code that isn't in a function but runs like the body of one: a field's value or a static block.
+priv fn P.outside_functions(mut p: P) -> Around {
+    let a = Around { scope: p.scope, in_async: p.in_async, in_gen: p.in_gen, top: p.top }
+    p.scope = p.new_scope(true, NONE)
+    p.in_async = false
+    p.in_gen = false
+    p.top = false
+    a
+}
+
+priv fn P.back_inside(mut p: P, a: Around) {
+    p.scope = a.scope
+    p.in_async = a.in_async
+    p.in_gen = a.in_gen
+    p.top = a.top
+}
+
+/// `accessor x` becomes a private field with a getter and a setter.
+priv fn P.accessor(mut p: P, s: u64, key: Tok, is_static: bool) fails { Stop } {
+    if key.k != .Name { fail Stop { at: s, text: "Only accessors with a plain name are supported" } }
+    let name = p.text(key.start, key.end)
+    let lead = if is_static { "static " } else { "" }
+    let field = "#_accessor_$name"
+    p.put(s, key.end, "get $name() { return this.$field; } ${lead}set $name(_) { this.$field = _; } $lead$field")
+}
+
+// ---- Statements
+
+priv fn P.program(mut p: P) fails { Stop } {
+    if p.src.len() > 1 && p.src[0] == '#' && p.src[1] == '!' {
+        let i: u64 = 0
+        while i < p.src.len() && p.src[i] != '\n' && p.src[i] != '\r' { i += 1 }
+        p.t.end = i
+        p.begin = i
+    }
+    p.next()?
+    while p.t.k == .Str {
+        let after = p.peek()?
+        if after.k != .Semi && after.k != .End && !after.nl { break }
+        let _ = p.statement(true)?
+        p.begin = p.prev
+    }
+    p.first = p.t.start
+    let _ = p.statements(true)?
+    if p.t.k != .End { fail p.unexpected() }
+}
+
+/// Whether a declaration can follow the word here (`type`, `declare`, `namespace`, ...), as seen from the next token.
+priv fn leads(after: Tok) -> bool { after.k == .Name && !after.nl && after.name != IN && after.name != INSTANCEOF && after.name != AS && after.name != SATISFIES && after.name != OF && after.name != IS }
+
+/// A statement. `outer`: at the top of the file or of a namespace. Whether it is code: a declaration of types is not, and
+/// is blanked here.
+priv fn P.statement(mut p: P, outer: bool) -> bool fails { Stop } {
+    p.deep()?
+    let hazard = p.asi == p.prev
+    let s = p.t.start
+    p.lead = s
+    p.open_at = if hazard { s } else { NOWHERE }
+    let imports = p.imports.len() + p.agains.len()
+    let real = p.any_statement(outer, hazard, s)?
+    if outer && real && p.space == NONE && p.real == NOWHERE && p.imports.len() + p.agains.len() == imports && s >= p.first { p.real = s }
+    p.depth -= 1
+    real
+}
+
+priv fn P.any_statement(mut p: P, outer: bool, hazard: bool, s: u64) -> bool fails { Stop } {
+    match p.t.k {
+        .Name => {}
+        .LBrace => {
+            p.block()?
+            return true
+        }
+        .Semi => {
+            p.next()?
+            return true
+        }
+        .At => fail p.decorator()
+        _ => {
+            let _ = p.expr()?
+            p.semicolon()?
+            return true
+        }
+    }
+    let id = p.t.name
+    if id == EXPORT && outer { return p.export_statement(hazard, s)? }
+    if id == IMPORT {
+        let after = p.peek()?
+        if !(after.k is .LParen | .Dot) {
+            if !outer { fail p.unexpected() }
+            return p.import_statement(hazard, s, NOWHERE)?
+        }
+    }
+    if p.declaration(hazard, s, NOWHERE, outer)? is .Some(real) { return real }
+    if id < RESERVED { if p.control(id)? { return true } }
+    if id >= RESERVED && p.peek()?.k == .Colon {
+        p.next()?
+        p.next()?
+        let _ = p.statement(false)?
+        return true
+    }
+    let _ = p.expr()?
+    p.semicolon()?
+    true
+}
+
+priv fn P.block(mut p: P) fails { Stop } {
+    let outer = p.scope
+    p.scope = p.new_scope(false, NONE)
+    p.body()?
+    p.scope = outer
+}
+
+priv fn P.condition(mut p: P) fails { Stop } {
+    p.expect(.LParen, "(")?
+    let _ = p.inner()?
+    p.expect(.RParen, ")")?
+}
+
+/// A statement that begins with a reserved word, other than declarations. Whether it was one.
+priv fn P.control(mut p: P, id: u32) -> bool fails { Stop } {
+    if id == IF {
+        while true {
+            p.next()?
+            p.condition()?
+            let _ = p.statement(false)?
+            if !p.kw(ELSE) { break }
+            p.next()?
+            if !p.kw(IF) {
+                let _ = p.statement(false)?
+                break
+            }
+        }
+    } else if id == FOR {
+        p.loop_head()?
+    } else if id == WHILE || id == WITH {
+        p.next()?
+        p.condition()?
+        let _ = p.statement(false)?
+    } else if id == DO {
+        p.next()?
+        let _ = p.statement(false)?
+        p.expect_kw(WHILE)?
+        p.condition()?
+        let _ = p.eat(.Semi)?
+    } else if id == RETURN {
+        p.next()?
+        if !(p.t.k is .Semi | .RBrace | .End) && !p.t.nl { let _ = p.expr()? }
+        p.semicolon()?
+    } else if id == THROW {
+        let end = p.t.end
+        p.next()?
+        if p.t.nl { fail Stop { at: end, text: "Unexpected newline after \"throw\"" } }
+        let _ = p.expr()?
+        p.semicolon()?
+    } else if id == BREAK || id == CONTINUE {
+        p.next()?
+        if p.t.k == .Name && !p.t.nl { let _ = p.expect_name()? }
+        p.semicolon()?
+    } else if id == DEBUGGER {
+        p.next()?
+        p.semicolon()?
+    } else if id == SWITCH {
+        p.next()?
+        p.condition()?
+        p.cases()?
+    } else if id == TRY {
+        p.next()?
+        p.block()?
+        let caught = p.kw(CATCH)
+        if caught {
+            p.next()?
+            let outer = p.scope
+            p.scope = p.new_scope(false, NONE)
+            if p.eat(.LParen)? {
+                p.binding(p.scope, NOWHERE)?
+                if p.t.k == .Colon { p.annotation()? }
+                p.expect(.RParen, ")")?
+            }
+            p.body()?
+            p.scope = outer
+        }
+        if p.kw(FINALLY) {
+            p.next()?
+            p.block()?
+        } else if !caught { fail p.expected("\"finally\"") }
+    } else { return false }
+    true
+}
+
+priv fn P.cases(mut p: P) fails { Stop } {
+    let outer = p.scope
+    let b = p.enter()
+    p.scope = p.new_scope(false, NONE)
+    p.expect(.LBrace, "{")?
+    while p.t.k != .RBrace {
+        if p.kw(DEFAULT) { p.next()? } else {
+            p.expect_kw(CASE)?
+            let _ = p.expr()?
+        }
+        p.expect(.Colon, ":")?
+        while !(p.t.k is .RBrace | .End) && !p.kw(CASE) && !p.kw(DEFAULT) { let _ = p.statement(false)? }
+    }
+    p.next()?
+    p.leave(b)
+    p.scope = outer
+}
+
+priv fn P.loop_head(mut p: P) fails { Stop } {
+    let outer = p.scope
+    let b = p.enter()
+    p.scope = p.new_scope(false, NONE)
+    p.next()?
+    if p.kw(AWAIT) {
+        if p.top && p.format == .CommonJS { fail Stop { at: p.t.start, text: "Top-level await is currently not supported with the \"cjs\" output format" } }
+        if !p.in_async && !p.top { fail Stop { at: p.t.start, text: "Cannot use \"await\" outside an async function" } }
+        p.next()?
+    }
+    p.expect(.LParen, "(")?
+    p.no_in = true
+    if p.t.k != .Semi {
+        if p.variables_ahead()? is .Some(how) { p.variables(how, NOWHERE, true)? } else { let _ = p.expr()? }
+    }
+    p.no_in = false
+    if p.kw(OF) {
+        p.next()?
+        p.value()?
+    } else if p.kw(IN) {
+        p.next()?
+        let _ = p.expr()?
+    } else {
+        p.expect(.Semi, ";")?
+        if p.t.k != .Semi { let _ = p.expr()? }
+        p.expect(.Semi, ";")?
+        if p.t.k != .RParen { let _ = p.expr()? }
+    }
+    p.expect(.RParen, ")")?
+    p.leave(b)
+    let _ = p.statement(false)?
+    p.scope = outer
+}
+
+@derive(Copy, Eq)
+priv enum Kind { Var, Let, Const, Using, AwaitUsing }
+
+/// Whether variables are declared here, and how.
+priv fn P.variables_ahead(mut p: P) -> Option<Kind> fails { Stop } {
+    if p.kw(VAR) { return .Some(.Var) }
+    if p.kw(CONST) {
+        if p.peek()?.name == ENUM { return .None }
+        return .Some(.Const)
+    }
+    if p.kw(LET) {
+        let after = p.peek()?
+        if after.k is .LBrace | .LBracket || (after.k == .Name && after.name != IN && after.name != INSTANCEOF) { return .Some(.Let) }
+    }
+    if p.kw(USING) {
+        let after = p.peek()?
+        if leads(after) || (after.k == .Name && !after.nl && after.name == OF && p.scan(after.end)?.k == .Eq) { return .Some(.Using) }
+    }
+    if p.kw(AWAIT) && (p.in_async || p.top) {
+        let after = p.peek()?
+        if after.k == .Name && after.name == USING && !after.nl && leads(p.scan(after.end)?) { return .Some(.AwaitUsing) }
+    }
+    .None
+}
+
+/// `head`: in a `for`, where a name needs no value if `of` or `in` follows.
+priv fn P.variables(mut p: P, how: Kind, export: u64, head: bool) fails { Stop } {
+    if how == .AwaitUsing { p.next()? }
+    p.next()?
+    let assigns = export != NOWHERE && p.space != NONE // `export const x = 1` in a namespace sets its member
+    let scope = if how == .Var { p.var_scope() } else { p.scope }
+    let first = true
+    while true {
+        let t = p.t
+        let pattern = t.k is .LBracket | .LBrace
+        if first && assigns { p.put(export, t.start, if pattern || p.asi != NOWHERE { ";" } else { "" }) }
+        first = false
+        if assigns && pattern { p.put(t.start, t.start, "(") }
+        p.binding(scope, export)?
+        if p.t.k == .Not { p.optional()? }
+        if p.t.k == .Colon { p.annotation()? }
+        if p.eat(.Eq)? {
+            p.value()?
+        } else if !p.ambient && !(head && (p.kw(OF) || p.kw(IN))) {
+            if pattern { fail p.expected("\"=\"") }
+            if how is .Const | .Using | .AwaitUsing {
+                let kind = if how == .Const { "constant" } else { "variable" }
+                fail Stop { at: t.start, text: "The $kind ${quoted(p.text(t.start, t.end))} must be initialized" }
+            }
+        }
+        if assigns && pattern { p.put(p.prev, p.prev, ")") }
+        if !p.eat(.Comma)? { break }
+    }
+}
+
+/// A declaration, with the start of the `export` before it or NOWHERE. `None` if there is no declaration here.
+priv fn P.declaration(mut p: P, hazard: bool, s: u64, export: u64, outer: bool) -> Option<bool> fails { Stop } {
+    let id = p.t.name
+    if id == FUNCTION {
+        let m = p.mark()
+        let body = p.function(true, export, false)?
+        if !body {
+            p.forget(m)
+            p.drop(s, p.prev, hazard)
+        }
+        return .Some(body)
+    }
+    if id == CLASS {
+        p.class(true, export, false)?
+        return .Some(true)
+    }
+    if p.variables_ahead()? is .Some(how) {
+        p.variables(how, export, false)?
+        p.semicolon()?
+        return .Some(true)
+    }
+    if id == ENUM {
+        p.enumeration(s, export)?
+        return .Some(true)
+    }
+    if id == CONST {
+        p.enumeration(s, export)?
+        return .Some(true)
+    }
+    if id < RESERVED { return .None }
+    if id == ASYNC {
+        let after = p.peek()?
+        if after.k != .Name || after.nl || after.name != FUNCTION { return .None }
+        let m = p.mark()
+        let body = p.function(true, export, false)?
+        if !body {
+            p.forget(m)
+            p.drop(s, p.prev, hazard)
+        }
+        return .Some(body)
+    }
+    if id == ABSTRACT {
+        let after = p.peek()?
+        if after.k != .Name || after.nl || after.name != CLASS { return .None }
+        p.drop(p.t.start, after.start, hazard)
+        p.next()?
+        p.class(true, export, false)?
+        return .Some(true)
+    }
+    if id == TYPE {
+        let after = p.peek()?
+        if !leads(after) && !(after.k == .Name && !after.nl && (after.name >= RESERVED) && p.scan(after.end)?.k is .Eq | .Lt) { return .None }
+        p.next()?
+        let name = p.expect_name()?
+        if p.t.k is .Lt | .Shl { p.type_params()? }
+        p.expect(.Eq, "=")?
+        p.inner_type()?
+        p.semicolon_after_type()?
+        if outer { p.types.push(name) }
+        p.drop(s, p.prev, hazard)
+        return .Some(false)
+    }
+    if id == INTERFACE {
+        let after = p.peek()?
+        if !leads(after) {
+            if after.k == .LBrace && !after.nl {
+                p.next()?
+                fail p.expected("identifier")
+            }
+            return .None
+        }
+        p.interface(outer)?
+        p.drop(s, p.prev, hazard)
+        return .Some(false)
+    }
+    if (id == NAMESPACE || id == MODULE) && outer {
+        let after = p.peek()?
+        if after.k == .Str && !after.nl && p.ambient {
+            // `declare module "x" { ... }`
+            p.next()?
+            p.next()?
+            if p.t.k == .LBrace { p.body_of_types()? } else { p.semicolon()? }
+            return .Some(false)
+        }
+        if !leads(after) { return .None }
+        let m = p.mark()
+        if p.namespace_statement(s, export, hazard)? { return .Some(true) }
+        p.forget(m)
+        p.drop(s, p.prev, hazard)
+        return .Some(false)
+    }
+    if id == GLOBAL && p.ambient && p.peek()?.k == .LBrace {
+        p.next()?
+        p.body_of_types()?
+        return .Some(false)
+    }
+    if id == DECLARE {
+        let after = p.peek()?
+        if !leads(after) { return .None }
+        let n = after.name
+        if n != VAR && n != LET && n != CONST && n != USING && n != FUNCTION && n != CLASS && n != ABSTRACT && n != ENUM && n != INTERFACE && n != TYPE && n != NAMESPACE && n != MODULE && n != GLOBAL && n != ASYNC && n != IMPORT { return .None }
+        let m = p.mark()
+        let types = p.types.len()
+        p.next()?
+        p.ambient = true
+        let done = p.declaration(false, p.t.start, NOWHERE, true)?
+        if done.is_none() { fail p.unexpected() }
+        p.ambient = m.ambient
+        if !outer { p.types.truncate(types) }
+        p.forget(m)
+        p.drop(s, p.prev, hazard)
+        return .Some(false)
+    }
+    .None
+}
+
+/// The end of `type X = ...`, which is blanked with everything before it.
+priv fn P.semicolon_after_type(mut p: P) fails { Stop } {
+    if p.t.k == .Semi { p.next()? } else if p.t.k is .RBrace | .End || p.t.nl { p.asi = p.prev } else { fail p.expected("\";\"") }
+}
+
+priv fn P.body_of_types(mut p: P) fails { Stop } {
+    let outer = p.scope
+    p.expect(.LBrace, "{")?
+    p.scope = p.new_scope(true, NONE)
+    let _ = p.statements(true)?
+    p.expect(.RBrace, "}")?
+    p.scope = outer
+}
+
+priv fn P.interface(mut p: P, outer: bool) fails { Stop } {
+    p.next()?
+    let name = p.expect_name()?
+    if outer { p.types.push(name) }
+    if p.t.k is .Lt | .Shl { p.type_params()? }
+    if p.kw(EXTENDS) {
+        p.next()?
+        p.inner_type()?
+        while p.eat(.Comma)? { p.inner_type()? }
+    }
+    let b = p.enter()
+    p.object_type()?
+    p.leave(b)
+}
+
+// ---- Enums and namespaces
+
+priv fn P.enumeration(mut p: P, s: u64, export: u64) fails { Stop } {
+    if p.kw(CONST) { p.next()? }
+    p.next()?
+    let name = p.expect_name()?
+    let outer = p.scope
+    let space = p.spaces.len().to_u32()
+    let hazard = p.asi != NOWHERE
+    p.declared_space(name, export, space)
+    let decl = p.decls.len().to_u32() - 1
+    p.expect(.LBrace, "{")?
+    let from = p.members.len().to_u32()
+    p.spaces.push(Space { is_enum: true, name, scope: outer, up: p.space, export, s, open: p.prev, close: 0, inner: 0, from, to: from, hazard, decl, group: space, param: "" })
+    p.scope = p.new_scope(true, space)
+    let f = p.top
+    while p.t.k != .RBrace {
+        let t = p.t
+        if !(t.k is .Name | .Str) { fail p.expected("identifier") }
+        let id = if t.k == .Name { t.name } else { p.intern(t.start + 1, t.end - 1) }
+        let lit = p.text(t.start, t.end)
+        if t.k == .Name { lit = "\"$lit\"" }
+        p.next()?
+        let m = Member { name: id, lit, s: t.start, e: t.end, from: 0, to: 0, comma: NOWHERE, val: .Unknown }
+        if p.eat(.Eq)? {
+            m.from = p.t.start
+            p.value()?
+            m.to = p.prev
+        }
+        if p.t.k == .Comma {
+            m.comma = p.t.start
+            p.next()?
+        } else if p.t.k != .RBrace { fail p.expected("\"}\"") }
+        p.members.push(m)
+    }
+    p.top = f
+    let i = space.to_u64()
+    p.spaces[i].to = p.members.len().to_u32()
+    p.spaces[i].close = p.t.start
+    p.next()?
+    p.scope = outer
+}
+
+priv fn P.declared_space(mut p: P, name: u32, export: u64, space: u32) {
+    p.declare(p.scope, name, .Space, space)
+    if export != NOWHERE && p.space == NONE && p.format == .CommonJS { p.export_name(name) }
+}
+
+/// `namespace A.B { ... }`. Whether it has code in it.
+priv fn P.namespace_statement(mut p: P, s: u64, export: u64, hazard: bool) -> bool fails { Stop } {
+    p.next()?
+    let (scope, up) = (p.scope, p.space)
+    let first = p.spaces.len()
+    let out = export
+    while true {
+        let name = p.expect_name()?
+        let space = p.spaces.len().to_u32()
+        p.declared_space(name, out, space)
+        p.spaces.push(Space { is_enum: false, name, scope: p.scope, up: p.space, export: out, s, open: 0, close: 0, inner: 0, from: 0, to: 0, hazard, decl: p.decls.len().to_u32() - 1, group: space, param: "" })
+        p.scope = p.new_scope(true, space)
+        p.space = space
+        out = s
+        if !p.eat(.Dot)? { break }
+        p.spaces[first].inner += 1
+    }
+    p.expect(.LBrace, "{")?
+    p.spaces[first].open = p.prev
+    let real = p.statements(true)?
+    if p.t.k != .RBrace { fail p.expected("\"}\"") }
+    p.spaces[first].close = p.t.start
+    p.next()?
+    p.scope = scope
+    p.space = up
+    real
+}
+
+// ---- Imports and exports
+
+/// `with { type: "json" }` after the name of a module.
+priv fn P.attributes(mut p: P) fails { Stop } {
+    if !p.kw(WITH) && !(p.kw(ASSERT) && !p.t.nl) { return }
+    p.next()?
+    if p.t.k != .LBrace { fail p.expected("\"{\"") }
+    p.next()?
+    while p.t.k != .RBrace {
+        p.key()?
+        p.expect(.Colon, ":")?
+        if p.t.k != .Str { fail p.expected("string") }
+        p.next()?
+        if !p.eat(.Comma)? { break }
+    }
+    p.expect(.RBrace, "}")?
+}
+
+/// `from "x"` or `"x"`: the text of the module's name.
+priv fn P.module_name(mut p: P) -> str fails { Stop } {
+    if p.t.k != .Str { fail p.expected("string") }
+    let lit = p.text(p.t.start, p.t.end)
+    p.next()?
+    p.attributes()?
+    lit
+}
+
+/// One name in the braces of an import or export: `a`, `a as b`, `type a`, `type a as b`.
+priv struct Named { types: bool, source: Tok, local: Tok, s: u64, e: u64 }
+
+priv fn P.named(mut p: P) -> Named fails { Stop } {
+    let s = p.t.start
+    let parts: Vec<Tok> = []
+    while p.t.k is .Name | .Str && parts.len() < 4 {
+        parts.push(p.t)
+        p.next()?
+    }
+    let n = parts.len()
+    if n == 0 { fail p.expected("identifier") }
+    let types = (n == 2 || n == 4) && parts[0].name == TYPE && parts[0].k == .Name
+    let first: u64 = if types { 1 } else { 0 }
+    if n - first == 2 || (n - first == 3 && !(parts[first + 1].k == .Name && parts[first + 1].name == AS)) {
+        fail Stop { at: parts[first + 1].start, text: "Expected \"}\" but found ${quoted(p.text(parts[first + 1].start, parts[first + 1].end))}" }
+    }
+    let e = p.prev
+    if p.t.k == .Comma {
+        e = p.t.end
+        p.next()?
+    } else if p.t.k != .RBrace { fail p.expected("\"}\"") }
+    Named { types, source: parts[first], local: parts[n - 1], s, e }
+}
+
+/// The text to read a module's member with: `default`, `x` or `"a b"`.
+priv fn P.member_text(p: P, t: Tok) -> str { p.text(t.start, t.end) }
+
+priv fn P.import_statement(mut p: P, hazard: bool, s: u64, export: u64) -> bool fails { Stop } {
+    p.next()?
+    let i = Import { s, e: 0, hazard, lit: "", first: p.t.start, has_default: false, comma: 0, from: p.specs.len().to_u32(), to: 0, star: false, bare: false, var_name: "" }
+    if p.t.k == .Str {
+        i.lit = p.module_name()?
+        p.semicolon()?
+        i.e = p.prev
+        i.bare = true
+        i.to = i.from
+        p.imports.push(i)
+        return true
+    }
+    let types = false
+    if p.kw(TYPE) {
+        let after = p.peek()?
+        types = after.k is .LBrace | .Star || (after.k == .Name && (after.name != FROM || p.scan(after.end)?.k == .Name))
+        if types { p.next()? }
+    } else if p.t.k == .Name && p.peek()?.k == .Star { p.next()? } // `import defer * as x`
+    let stmt = p.imports.len().to_u32()
+    let m = p.mark()
+    if p.t.k == .Name {
+        let t = p.t
+        let name = p.expect_name()?
+        if p.t.k == .Eq { return p.import_alias(hazard, s, export, name, types)? }
+        i.has_default = true
+        p.declare(p.scope, name, .Import, p.specs.len().to_u32())
+        p.specs.push(Spec { stmt, decl_name: name, source: "default", s: t.start, e: t.end, used: false })
+        if p.t.k == .Comma {
+            i.comma = p.t.end
+            p.next()?
+            if types { fail Stop { at: i.comma - 1, text: "Expected \"from\" but found \",\"" } }
+            if !(p.t.k is .LBrace | .Star) { fail p.expected("\"{\"") }
+        }
+    }
+    if export != NOWHERE { fail p.expected("\"=\"") }
+    if p.t.k == .Star {
+        let from = p.t.start
+        p.next()?
+        p.expect_kw(AS)?
+        let name = p.expect_name()?
+        i.star = true
+        p.declare(p.scope, name, .Import, p.specs.len().to_u32())
+        p.specs.push(Spec { stmt, decl_name: name, source: "", s: from, e: p.prev, used: false })
+    } else if p.t.k == .LBrace {
+        p.next()?
+        while p.t.k != .RBrace {
+            let n = p.named()?
+            if n.types { p.blank(n.s, n.e) } else {
+                if n.local.k != .Name || n.local.name < RESERVED { fail Stop { at: n.local.start, text: "Expected identifier but found ${quoted(p.text(n.local.start, n.local.end))}" } }
+                p.declare(p.scope, n.local.name, .Import, p.specs.len().to_u32())
+                p.specs.push(Spec { stmt, decl_name: n.local.name, source: p.member_text(n.source), s: n.s, e: n.e, used: false })
+            }
+        }
+        p.next()?
+    } else if !i.has_default { fail p.unexpected() }
+    p.expect_kw(FROM)?
+    i.lit = p.module_name()?
+    p.semicolon()?
+    if types {
+        p.forget(m)
+        p.drop(s, p.prev, hazard)
+        return false
+    }
+    i.e = p.prev
+    i.to = p.specs.len().to_u32()
+    p.imports.push(i)
+    // Whether anything of it is left is only known at the end.
+    p.space == NONE
+}
+
+/// `import a = require("b")` or `import a = B.C`, from the `=` on.
+priv fn P.import_alias(mut p: P, hazard: bool, s: u64, export: u64, name: u32, types: bool) -> bool fails { Stop } {
+    let m = p.mark()
+    p.next()?
+    let after = p.peek()?
+    let require = p.kw(REQUIRE) && after.k == .LParen
+    let at = p.t.start
+    let first = p.expect_name()?
+    let _ = p.use_name(at, first, 0)
+    if require {
+        p.next()?
+        if p.t.k != .Str { fail p.expected("string") }
+        p.next()?
+        p.expect(.RParen, ")")?
+    } else {
+        while p.eat(.Dot)? {
+            if p.t.k != .Name { fail p.expected("identifier") }
+            p.next()?
+        }
+    }
+    p.semicolon()?
+    let start = if export == NOWHERE { s } else { export }
+    if types {
+        p.forget(m)
+        p.drop(start, p.prev, hazard)
+        return false
+    }
+    p.declare(p.scope, name, if export != NOWHERE && p.space != NONE { .NsVar } else { .Alias }, if export != NOWHERE && p.space != NONE { p.space } else { p.aliases.len().to_u32() })
+    if export != NOWHERE && p.space == NONE && p.format == .CommonJS { p.export_name(name) }
+    p.aliases.push(Alias { s, e: p.prev, hazard, name, exported: export != NOWHERE, require, used: false, ns: p.space })
+    require || export != NOWHERE
+}
+
+priv fn P.export_statement(mut p: P, hazard: bool, s: u64) -> bool fails { Stop } {
+    let cjs = p.format == .CommonJS
+    let ns = p.space != NONE
+    p.next()?
+    if p.t.k == .Name {
+        let id = p.t.name
+        if id == DEFAULT {
+            p.exports = true
+            return p.export_default(hazard, s)?
+        }
+        if id == AS {
+            // `export as namespace X`
+            p.next()?
+            p.expect_kw(NAMESPACE)?
+            let _ = p.expect_name()?
+            p.semicolon()?
+            p.drop(s, p.prev, hazard)
+            return false
+        }
+        if id == TYPE {
+            let after = p.peek()?
+            if after.k is .LBrace | .Star {
+                let m = p.mark()
+                p.exports = true
+                p.next()?
+                let _ = p.export_names(hazard, s)?
+                p.forget(m)
+                p.drop(s, p.prev, hazard)
+                return false
+            }
+        }
+        let inner = p.t.start
+        if id == IMPORT {
+            if p.import_statement(hazard, inner, s)? {
+                if ns { return true }
+                if cjs { p.drop(s, inner, hazard) }
+                return true
+            }
+            return false
+        }
+        if !p.ambient && !ns { p.exports = true }
+        let spaces = p.spaces.len()
+        let real = p.declaration(false, inner, s, true)?
+        let .Some(real) = real else { fail p.unexpected() }
+        if !real {
+            p.drop(s, p.prev, hazard)
+            return false
+        }
+        if id != ENUM && id != NAMESPACE && id != MODULE && !(id == CONST && p.spaces.len() > spaces && p.spaces[spaces].s == inner) {
+            let named = id == FUNCTION || id == CLASS || id == ASYNC || id == ABSTRACT
+            if (cjs || ns) && (named || !ns) { p.drop(s, inner, hazard) }
+            if ns && named { p.gives.push(Give { at: p.prev, space: p.space, name: p.last_name }) }
+        }
+        return true
+    }
+    if p.t.k == .Eq {
+        p.next()?
+        p.put(s, p.prev, if p.format == .Module { "export default" } else { "module.exports =" })
+        let _ = p.expr()?
+        p.semicolon()?
+        return true
+    }
+    if p.t.k is .Star | .LBrace {
+        p.exports = true
+        return p.export_names(hazard, s)?
+    }
+    fail p.unexpected()
+}
+
+/// `export { x, y as z }`, with `from "m"` or without, `export * from "m"` and `export * as x from "m"`.
+priv fn P.export_names(mut p: P, hazard: bool, s: u64) -> bool fails { Stop } {
+    let cjs = p.format == .CommonJS
+    let again = p.agains.len().to_u32()
+    if p.eat(.Star)? {
+        let key = p.t
+        let named = p.kw(AS)
+        if named {
+            p.next()?
+            key = p.t
+            if !(p.t.k is .Name | .Str) { fail p.expected("identifier") }
+            p.next()?
+        }
+        p.expect_kw(FROM)?
+        let lit = p.module_name()?
+        p.semicolon()?
+        if cjs {
+            p.agains.push(Again { s, e: p.prev, hazard, lit, how: if named { 2 } else { 1 }, var_name: "", whole: true })
+            if named { p.out(key, NONE, again, "") }
+        }
+        return true
+    }
+    let m = p.mark()
+    p.next()?
+    let all: Vec<Named> = []
+    while p.t.k != .RBrace {
+        let n = p.named()?
+        all.push(n)
+    }
+    p.next()?
+    if p.kw(FROM) {
+        p.next()?
+        let lit = p.module_name()?
+        p.semicolon()?
+        let whole = false
+        let left: u64 = 0
+        for n in all {
+            if n.types {
+                p.blank(n.s, n.e)
+                continue
+            }
+            left += 1
+            let source = p.member_text(n.source)
+            if source == "default" { whole = true }
+            if cjs { p.out(n.local, NONE, again, source) }
+        }
+        if left == 0 {
+            p.forget(m)
+            p.drop(s, p.prev, hazard)
+            return false
+        }
+        if cjs { p.agains.push(Again { s, e: p.prev, hazard, lit, how: 0, var_name: "", whole }) }
+        return true
+    }
+    p.semicolon()?
+    for n in all {
+        if n.types {
+            p.blank(n.s, n.e)
+            continue
+        }
+        if n.source.k != .Name { fail Stop { at: n.source.start, text: "Expected identifier but found ${quoted(p.text(n.source.start, n.source.end))}" } }
+        let r = p.use_name(n.source.start, n.source.name, LISTED)
+        p.listed.push(Listed { use_at: r, s: n.s, e: n.e })
+        if cjs { p.out(n.local, r, NONE, "") }
+    }
+    if cjs { p.drop(s, p.prev, hazard) }
+    true
+}
+
+priv fn P.out(mut p: P, key: Tok, use_at: u32, from: u32, source: str) {
+    let text = p.text(key.start, key.end)
+    let sort = if key.k == .Str { p.text(key.start + 1, key.end - 1) } else { text.clone() }
+    p.outs.push(Out { key: text, sort, local: "", use_at, from, source: source.clone() })
+}
+
+priv fn P.export_default(mut p: P, hazard: bool, s: u64) -> bool fails { Stop } {
+    let cjs = p.format == .CommonJS
+    if p.space != NONE && !p.ambient { fail p.unexpected() }
+    p.next()?
+    let inner = p.t.start
+    if p.kw(INTERFACE) && leads(p.peek()?) {
+        p.interface(true)?
+        p.drop(s, p.prev, hazard)
+        return false
+    }
+    let after = if p.t.k == .Name { p.peek()? } else { p.t }
+    let abstracted = p.kw(ABSTRACT) && after.k == .Name && after.name == CLASS && !after.nl
+    if abstracted {
+        p.blank(p.t.start, after.start)
+        p.next()?
+    }
+    let function = p.kw(FUNCTION) || (p.kw(ASYNC) && after.k == .Name && after.name == FUNCTION && !after.nl)
+    if function || p.kw(CLASS) {
+        let m = p.mark()
+        let body = true
+        if function { body = p.function(true, NOWHERE, true)? } else { p.class(true, NOWHERE, true)? }
+        if !body {
+            p.forget(m)
+            p.drop(s, p.prev, hazard)
+            return false
+        }
+        if cjs {
+            if p.last_name == NONE {
+                p.def = Def { how: 2, s, e: p.last_head, end: p.prev, hazard, named: NONE }
+            } else {
+                p.drop(s, inner, hazard)
+                let local = p.name(p.last_name)
+                p.outs.push(Out { key: "default", sort: "default", local, use_at: NONE, from: NONE, source: "" })
+            }
+        }
+        return true
+    }
+    let t = p.t
+    p.lead = t.start
+    p.value()?
+    let alone = t.k == .Name && p.prev == t.end
+    p.semicolon()?
+    p.def = Def { how: 1, s, e: inner, end: p.prev, hazard, named: if alone { t.name } else { NONE } }
+    true
+}
+
+// ---- What is only known at the end: which variable each name means, the values of enums, which imports are used
+
+@derive(Copy, Eq)
+priv enum To {
+    Nothing // no variable of this file, or one that keeps its name
+    Declared { decl: u32 }
+    Member { space: u32 } // what a namespace exports
+    Constant { space: u32, member: u32 } // a member of the enum around it
+    Around { space: u32 } // the enum around it
+}
+
+/// The file's variables by scope and name, what namespaces export and the members of enums, by group and name.
+priv struct Tables { vars: Map<u64, u32>, exported: Map<u64, u32>, members: Map<u64, u32>, hot: Vec<bool>, to: Vec<To> }
+
+priv fn pair(a: u32, b: u32) -> u64 { (a.to_u64() << 32) | b.to_u64() }
+
+priv fn P.finish(mut p: P) fails { Stop } {
+    let t = Tables { vars: Map.new(), exported: Map.new(), members: Map.new(), hot: Vec.filled(p.names.len(), false), to: [] }
+    p.fill(mut t)
+    p.count_uses(t)
+    p.values(t)
+    for i in 0..p.spaces.len() {
+        let base = p.name(p.spaces[i].name)
+        let param = p.unique(base, false)
+        p.spaces[i].param = param
+    }
+    if p.format == .CommonJS { p.name_modules(t) }
+    for i in 0..p.refs.len() { p.rewrite(t, i) }
+    for i in 0..p.spaces.len() { p.write_space(t, i) }
+    for i in 0..p.gives.len() {
+        let g = p.gives[i]
+        let name = p.name(g.name)
+        let text = " ${p.spaces[g.space.to_u64()].param}.$name = $name;"
+        p.put(g.at, g.at, text)
+    }
+    for i in 0..p.aliases.len() { p.write_alias(i) }
+    if p.format == .CommonJS { p.write_modules(t) } else {
+        for i in 0..p.imports.len() { p.keep_import(i) }
+        for i in 0..p.listed.len() {
+            let l = p.listed[i]
+            if t.to[l.use_at.to_u64()] == .Nothing { p.blank(l.s, l.e) }
+        }
+        if p.default_is_type(t) { p.drop(p.def.s, p.def.end, p.def.hazard) }
+        if p.format == .Module && !p.exports && p.uses_module(t) {
+            // Written like a CommonJS module: what it sets is the default export.
+            p.prologue("var module = { exports: {} }, exports = module.exports;")
+            p.after.push("\nexport default module.exports;")
+        }
+    }
+}
+
+priv fn P.uses_module(p: P, t: Tables) -> bool {
+    for r in p.commons { if p.refs[r.to_u64()].flags & DEAD == 0 && t.to[r.to_u64()] == .Nothing { return true } }
+    false
+}
+
+/// `export default T` of a name that is only a type.
+priv fn P.default_is_type(p: P, t: Tables) -> bool {
+    p.def.how == 1 && p.def.named != NONE && p.types.contains(p.def.named) && !t.vars.contains(pair(0, p.def.named))
+}
+
+priv fn P.fill(mut p: P, mut t: Tables) {
+    t.hot[MODULE.to_u64()] = true
+    t.hot[EXPORTS.to_u64()] = true
+    for d in p.decls { if d.what != .Plain { t.hot[d.name.to_u64()] = true } }
+    for m in p.members { t.hot[m.name.to_u64()] = true }
+    for l in p.listed { t.hot[p.refs[l.use_at.to_u64()].name.to_u64()] = true }
+    if p.def.named != NONE { t.hot[p.def.named.to_u64()] = true }
+    for i in 0..p.decls.len() {
+        let d = p.decls[i]
+        if !t.hot[d.name.to_u64()] { continue }
+        let key = pair(d.scope, d.name)
+        if !t.vars.contains(key) { t.vars.insert(key, i.to_u32()) }
+        if d.what == .Space {
+            let s = d.id.to_u64()
+            let first = p.decls[(t.vars.lookup(key) ?? 0).to_u64()]
+            if first.what == .Space { p.spaces[s].group = p.spaces[first.id.to_u64()].group }
+            if p.spaces[s].up != NONE && p.spaces[s].export != NOWHERE {
+                let k = pair(p.spaces[p.spaces[s].up.to_u64()].group, d.name)
+                if t.exported.lookup(k) is .Some(before) {
+                    let b = p.decls[before.to_u64()]
+                    if b.what == .Space { p.spaces[s].group = p.spaces[b.id.to_u64()].group }
+                } else { t.exported.insert(k, i.to_u32()) }
+            }
+        } else if d.what is .NsVar | .NsOther {
+            let k = pair(p.spaces[d.id.to_u64()].group, d.name)
+            if !t.exported.contains(k) { t.exported.insert(k, i.to_u32()) }
+        }
+    }
+    for s in p.spaces { for m in s.from..s.to { t.members.insert(pair(s.group, p.members[m.to_u64()].name), m) } }
+    for r in p.refs { t.to.push(if r.flags & DEAD == 0 && t.hot[r.name.to_u64()] { p.resolve(t, r.scope, r.name) } else { .Nothing }) }
+}
+
+priv fn P.resolve(p: P, t: Tables, scope: u32, name: u32) -> To {
+    let s = scope
+    while s != NONE {
+        if t.vars.lookup(pair(s, name)) is .Some(d) {
+            let what = p.decls[d.to_u64()].what
+            return if what == .NsVar { .Member { space: p.decls[d.to_u64()].id } } else { .Declared { decl: d } }
+        }
+        let in_space = p.scopes[s.to_u64()].space
+        if in_space != NONE {
+            let sp = in_space.to_u64()
+            let k = pair(p.spaces[sp].group, name)
+            if p.spaces[sp].is_enum {
+                if t.members.lookup(k) is .Some(m) { return .Constant { space: in_space, member: m } }
+                if p.spaces[sp].name == name { return .Around { space: in_space } }
+            } else if t.exported.contains(k) { return .Member { space: in_space } }
+        }
+        s = p.scopes[s.to_u64()].up
+    }
+    .Nothing
+}
+
+/// The import name or alias that a use means.
+priv fn P.stands_for(p: P, t: Tables, i: u64, what: What) -> Option<u64> {
+    if t.to[i] is .Declared { decl } { if p.decls[decl.to_u64()].what == what { return .Some(p.decls[decl.to_u64()].id.to_u64()) } }
+    .None
+}
+
+priv fn P.count_uses(mut p: P, t: Tables) {
+    // What an alias reads counts only if the alias is used itself.
+    let reads: Vec<u64> = Vec.filled(p.aliases.len(), NOWHERE)
+    for i in 0..p.refs.len() {
+        if p.stands_for(t, i, .Import) is .Some(s) { p.specs[s].used = true }
+        if p.stands_for(t, i, .Alias) is .Some(a) {
+            let at = p.refs[i].at
+            let lo: u64 = 0
+            let hi = p.aliases.len()
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                if p.aliases[mid].e <= at { lo = mid + 1 } else { hi = mid }
+            }
+            if lo < p.aliases.len() && p.aliases[lo].s <= at { reads[lo] = a } else { p.aliases[a].used = true }
+        }
+    }
+    let i = p.aliases.len()
+    while i > 0 {
+        i -= 1
+        if p.aliases[i].exported || p.aliases[i].require { p.aliases[i].used = true }
+        if p.aliases[i].used && reads[i] != NOWHERE { p.aliases[reads[i]].used = true }
+    }
+}
+
+// ---- The values of enums, as far as they can be known
+
+priv fn P.values(mut p: P, t: Tables) {
+    for i in 0..p.spaces.len() {
+        if !p.spaces[i].is_enum { continue }
+        let next: Val = .Num(0.0)
+        for m in p.spaces[i].from.to_u64()..p.spaces[i].to.to_u64() {
+            if p.members[m].to > 0 {
+                let v = p.value_of(t, p.members[m].from, p.members[m].to)
+                p.members[m].val = v
+            } else { p.members[m].val = next.clone() }
+            next = if p.members[m].val is .Num(x) { .Num(x + 1.0) } else { .Unknown }
+        }
+    }
+}
+
+priv fn P.value_of(mut p: P, t: Tables, from: u64, to: u64) -> Val {
+    let m = p.mark()
+    p.quiet += 1
+    p.depth = 0
+    p.top = false
+    let v = try {
+        p.t = p.scan(from)?
+        p.prev = from
+        let v = p.computed(t, 0)?
+        if p.prev == to { v } else { .Unknown }
+    } catch { _ => .Unknown }
+    p.quiet -= 1
+    p.back(m)
+    v
+}
+
+priv fn P.computed(mut p: P, t: Tables, level: u32) -> Val fails { Stop } {
+    p.deep()?
+    let left = p.computed_operand(t)?
+    while true {
+        let n = p.strength()
+        if n == 0 || n <= level { break }
+        if p.kw(AS) || p.kw(SATISFIES) {
+            p.next()?
+            p.inner_type()?
+            continue
+        }
+        let op = p.t.k
+        p.next()?
+        let right = p.computed(t, if n == 15 { 14 } else { n })?
+        left = combined(left, op, right)
+    }
+    p.depth -= 1
+    left
+}
+
+priv fn P.computed_operand(mut p: P, t: Tables) -> Val fails { Stop } {
+    let m = p.mark()
+    let op = p.t
+    let v: Val = .Unknown
+    match op.k {
+        .Plus | .Minus | .Tilde => {
+            p.next()?
+            let x = p.computed_operand(t)?
+            if x is .Num(x) { return .Num(if op.k == .Plus { x } else if op.k == .Minus { -x } else { (~int32(x)).to_f64() }) }
+            return .Unknown
+        }
+        .LParen => {
+            p.next()?
+            v = p.computed(t, 0)?
+            if p.t.k != .RParen { v = .Unknown } else { p.next()? }
+        }
+        .Num => {
+            v = .Num(p.number(op))
+            p.next()?
+        }
+        .Str | .Tpl => {
+            v = .Text(p.between_quotes(op))
+            p.next()?
+        }
+        .TplHead => {
+            v = .SomeText
+            let _ = p.template(false)?
+            p.forget(m)
+        }
+        .Name => {
+            if op.name == NAN { v = .Num(0.0 / 0.0) } else if op.name == INFINITY { v = .Num(1.0 / 0.0) } else {
+                let r = p.use_at(op.start)
+                if r < m.refs {
+                    if t.to[r] is .Constant { space, member } { v = p.members[member.to_u64()].val.clone() }
+                    let of: u32 = match t.to[r] {
+                        .Around { space } => space
+                        .Declared { decl } => if p.decls[decl.to_u64()].what == .Space { p.decls[decl.to_u64()].id } else { NONE }
+                        _ => NONE
+                    }
+                    if of != NONE && p.refs[r].dot != NONE {
+                        if t.members.lookup(pair(p.spaces[of.to_u64()].group, p.refs[r].dot)) is .Some(found) {
+                            v = p.members[found.to_u64()].val.clone()
+                            p.t.end = p.refs[r].dot_end
+                        }
+                    }
+                }
+            }
+            p.next()?
+        }
+        _ => {}
+    }
+    if p.t.start == op.start || (v is .Unknown) || p.t.k is .Dot | .OptDot | .LBracket | .LParen | .Not | .Tpl | .TplHead {
+        // Anything else is read over.
+        p.back(m)
+        let _ = p.unary(14)?
+        p.forget(m)
+        return .Unknown
+    }
+    v
+}
+
+/// The use of a variable at a place in the text, or how many uses there are.
+priv fn P.use_at(p: P, at: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = p.refs.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if p.refs[mid].at < at { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < p.refs.len() && p.refs[lo].at == at { lo } else { p.refs.len() }
+}
+
+priv fn P.number(p: P, t: Tok) -> f64 {
+    let s = p.text(t.start, t.end).replace("_", "")
+    let base: u64 = if s.len() < 2 || s.byte(0) != '0' { 10 } else {
+        match s.byte(1) {
+            'x' | 'X' => 16
+            'o' | 'O' => 8
+            'b' | 'B' => 2
+            _ => 10
+        }
+    }
+    if base == 10 { return std.num.parse_f64(if s.ends_with(".") { "${s}0" } else if s.starts_with(".") { "0$s" } else { s.replace(".e", ".0e") }) ?? 0.0 }
+    let x = 0.0
+    for i in 2..s.len() { x = x * base.to_f64() + (std.enc.hex_nibble(s.byte(i)) ?? 0).to_f64() }
+    x
+}
+
+/// A string or template without its quotes, as it can stand between double quotes.
+priv fn P.between_quotes(p: P, t: Tok) -> str {
+    let s = p.text(t.start + 1, t.end - 1)
+    let out: str = ""
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == '\\' {
+            i += 2
+            continue
+        }
+        if c == '"' || c == '\n' || c == '\r' {
+            out.push(s[from..i])
+            out.push(if c == '"' { "\\\"" } else if c == '\n' { "\\n" } else { "" })
+            from = i + 1
+        }
+        i += 1
+    }
+    out.push(s[from..s.len()])
+    out
+}
+
+/// A number as JavaScript's bit operations see it.
+priv fn int32(x: f64) -> i32 {
+    if !x.is_finite() { return 0 }
+    let size = 4294967296.0
+    let whole = x.trunc()
+    let rest = whole - (whole / size).floor() * size
+    rest.to_u64().to_u32().to_i32()
+}
+
+priv fn combined(a: Val, op: T, b: Val) -> Val {
+    if a is .Num(x) {
+        if b is .Num(y) {
+            let shift = int32(y).to_u32() & 31
+            return match op {
+                .Plus => .Num(x + y)
+                .Minus => .Num(x - y)
+                .Star => .Num(x * y)
+                .Slash => .Num(x / y)
+                .Percent => .Num(remainder(x, y))
+                .StarStar => .Num(std.f64.pow(x, y))
+                .Shl => .Num((int32(x).to_u32() << shift).to_i32().to_f64())
+                .Shr => .Num((int32(x) >> shift.to_i32()).to_f64())
+                .UShr => .Num((int32(x).to_u32() >> shift).to_f64())
+                .And => .Num((int32(x) & int32(y)).to_f64())
+                .Or => .Num((int32(x) | int32(y)).to_f64())
+                .Xor => .Num((int32(x) ^ int32(y)).to_f64())
+                _ => .Unknown
+            }
+        }
+    }
+    if op != .Plus { return .Unknown }
+    let known_a = text_of(a)
+    let known_b = text_of(b)
+    if !(a is .Text(_) | .SomeText) && !(b is .Text(_) | .SomeText) { return .Unknown }
+    if known_a is .Some(x) { if known_b is .Some(y) { return .Text("$x$y") } }
+    .SomeText
+}
+
+priv fn remainder(x: f64, y: f64) -> f64 {
+    if !x.is_finite() || y == 0.0 || y.is_nan() { return 0.0 / 0.0 }
+    if !y.is_finite() { return x }
+    x % y
+}
+
+/// A value as part of a text, if it is known.
+priv fn text_of(v: Val) -> Option<str> {
+    match v {
+        .Text(s) => .Some(s.clone())
+        .Num(x) => if x == x.trunc() && x.abs() < 1000000000000000.0 { .Some("${x.to_i64()}") } else { .None }
+        _ => .None
+    }
+}
+
+priv fn number_text(x: f64) -> str {
+    if x.is_nan() { return "NaN" }
+    if !x.is_finite() { return if x > 0.0 { "Infinity" } else { "-Infinity" } }
+    if x == 0.0 { return if 1.0 / x < 0.0 { "-0" } else { "0" } }
+    if x == x.trunc() && x.abs() < 1000000000000000.0 { return "${x.to_i64()}" }
+    "$x"
+}
+
+// ---- Writing what had to wait
+
+/// Writes the use of a variable that has moved into a namespace, an enum or another module.
+priv fn P.rewrite(mut p: P, t: Tables, i: u64) {
+    let r = p.refs[i]
+    if t.to[i] == .Nothing || r.flags & (DEAD | LISTED) != 0 { return }
+    let name = p.name(r.name)
+    let wrap = CALL
+    let text: str = ""
+    match t.to[i] {
+        .Nothing => return
+        .Member { space } => {
+            wrap = CALL | TAG
+            text = "${p.spaces[space.to_u64()].param}.$name"
+        }
+        .Constant { space, .. } => { text = "${p.spaces[space.to_u64()].param}.$name" }
+        .Around { space } => {
+            wrap = 0
+            text = p.spaces[space.to_u64()].param.clone()
+        }
+        .Declared { decl } => {
+            let d = p.decls[decl.to_u64()]
+            if d.what == .Space && r.dot != NONE {
+                p.write_constant(t, r, d.id)
+                return
+            }
+            if d.what != .Import || p.format != .CommonJS { return }
+            text = p.import_text(d.id)
+            if text == name { return }
+        }
+    }
+    if r.flags & wrap != 0 { text = if r.flags & SEMI != 0 { ";(0, $text)" } else { "(0, $text)" } }
+    if r.flags & SHORT != 0 { text = "$name: $text" }
+    p.put(r.at, r.at + name.len(), text)
+}
+
+/// `E.A` becomes its value, as in esbuild, so that it can be used above the enum. Where that isn't needed and the value is
+/// longer than the name, the name stays, and what follows it in its place.
+priv fn P.write_constant(mut p: P, t: Tables, r: Ref, space: u32) {
+    let s = space.to_u64()
+    let .Some(m) = t.members.lookup(pair(p.spaces[s].group, r.dot)) else { return }
+    let text = match p.members[m.to_u64()].val {
+        .Num(x) => number_text(x)
+        .Text(x) => "\"$x\""
+        _ => return
+    }
+    if text.starts_with("-") || p.at(r.dot_end) == '.' { text = if r.flags & SEMI != 0 { ";($text)" } else { "($text)" } }
+    if text.len() > r.dot_end - r.at && r.at > p.spaces[s].s { return }
+    p.put(r.at, r.dot_end, text)
+}
+
+priv fn P.write_space(mut p: P, t: Tables, i: u64) {
+    if p.spaces[i].open == 0 && !p.spaces[i].is_enum { return } // a further name of `A.B`
+    let inner = p.spaces[i].inner.to_u64()
+    let export = p.spaces[i].export
+    let fresh = t.vars.lookup(pair(p.spaces[i].scope, p.spaces[i].name)) == .Some(p.spaces[i].decl)
+    let keeps = export != NOWHERE && p.spaces[i].up == NONE && p.format != .CommonJS && fresh
+    let from = if export == NOWHERE || keeps { p.spaces[i].s } else { export }
+    let top = p.spaces[i].scope == 0
+    let head: str = ""
+    let tail: str = ""
+    for j in i..=i + inner {
+        let name = p.name(p.spaces[j].name)
+        let param = p.spaces[j].param.clone()
+        if p.spaces[j].is_enum && top {
+            head = "var $name = (($param) => {"
+            tail = " return $param; })($name || {});"
+            if export != NOWHERE && !fresh && !keeps { head = ";$head" }
+            break
+        }
+        let made = "$name || ($name = {})"
+        if p.spaces[j].up != NONE && p.spaces[j].export != NOWHERE {
+            let up = p.spaces[p.spaces[j].up.to_u64()].param.clone()
+            made = "$name = $up.$name || ($up.$name = {})"
+        }
+        head.push(if !fresh && j == i { ";" } else if top && j == i { "var $name; " } else { "let $name; " })
+        head.push("(($param) => { ")
+        tail = "})($made);$tail"
+    }
+    p.put(from, p.spaces[i].open, head.trim())
+    p.put(p.spaces[i].close, p.spaces[i].close + 1, tail)
+    if !p.spaces[i].is_enum { return }
+    let param = p.spaces[i].param.clone()
+    for j in p.spaces[i].from.to_u64()..p.spaces[i].to.to_u64() { p.write_member(j, param) }
+}
+
+priv fn P.write_member(mut p: P, j: u64, param: str) {
+    let (s, e, to, comma) = (p.members[j].s, p.members[j].e, p.members[j].to, p.members[j].comma)
+    let lit = p.members[j].lit.clone()
+    if to == 0 {
+        let v = if p.members[j].val is .Num(x) { number_text(x) } else { "void 0" }
+        p.put(s, e, "$param[$param[$lit] = $v] = $lit;")
+        if comma != NOWHERE { p.blank(comma, comma + 1) }
+    } else if p.members[j].val is .Text(_) | .SomeText {
+        p.put(s, e, "$param[$lit]")
+        if comma != NOWHERE { p.put(comma, comma + 1, ";") } else { p.put(to, to, ";") }
+    } else {
+        p.put(s, e, "$param[$param[$lit]")
+        p.put(to, to, "] = $lit;")
+        if comma != NOWHERE { p.blank(comma, comma + 1) }
+    }
+}
+
+priv fn P.write_alias(mut p: P, i: u64) {
+    let (s, e, hazard, id) = (p.aliases[i].s, p.aliases[i].e, p.aliases[i].hazard, p.aliases[i].name)
+    if !p.aliases[i].used {
+        p.drop(s, e, hazard)
+        return
+    }
+    if p.aliases[i].exported && p.aliases[i].ns != NONE {
+        // `export import a = B.C` in a namespace
+        let from = s
+        while p.text(from, from + 6) != "export" { from -= 1 }
+        p.put(from, s + 6, "")
+        let at = p.name_after(s + 6)
+        p.put(at, at + p.name(id).len(), "${p.spaces[p.aliases[i].ns.to_u64()].param}.${p.name(id)}")
+        return
+    }
+    p.put(s, s + 6, "const ")
+}
+
+/// Where the next name after `from` starts.
+priv fn P.name_after(mut p: P, from: u64) -> u64 {
+    let t = p.scan(from) catch { _ => return from }
+    t.start
+}
+
+/// Takes the names out of an import that are only used as types, and all of it if that leaves none.
+priv fn P.keep_import(mut p: P, i: u64) {
+    if p.imports[i].bare { return }
+    let (from, to) = (p.imports[i].from.to_u64(), p.imports[i].to.to_u64())
+    let any = false
+    for j in from..to { if p.specs[j].used { any = true } }
+    if !any {
+        p.drop(p.imports[i].s, p.imports[i].e, p.imports[i].hazard)
+        return
+    }
+    for j in from..to {
+        if p.specs[j].used { continue }
+        let (s, e) = (p.specs[j].s, p.specs[j].e)
+        if j == from && p.imports[i].has_default {
+            p.blank(s, if p.imports[i].comma > 0 { p.imports[i].comma } else { e })
+        } else if p.imports[i].star {
+            p.blank(p.imports[i].comma - 1, e)
+        } else { p.blank(s, e) }
+    }
+}
+
+// ---- CommonJS
+
+/// `import_x` for a module "./lib/x.mjs".
+priv fn P.module_variable(mut p: P, lit: str) -> str {
+    let text = lit[1..lit.len() - 1].clone()
+    let from: u64 = 0
+    for i in 0..text.len() { if text.byte(i) == '/' && i + 1 < text.len() { from = i + 1 } }
+    let out: str = "import_"
+    for i in from..text.len() {
+        let c = text.byte(i)
+        if c == '.' && i > from { break }
+        out.push(if in_name(c) && c < 128 && c != '\\' { text[i..i + 1] } else { "_" })
+    }
+    p.unique(out, true)
+}
+
+/// Names the variables that hold the modules it imports.
+priv fn P.name_modules(mut p: P, t: Tables) {
+    for i in 0..p.imports.len() {
+        if p.imports[i].bare { continue }
+        let lit = p.imports[i].lit.clone()
+        let to = p.imports[i].to.to_u64()
+        p.imports[i].var_name = if p.imports[i].star && p.specs[to - 1].used { p.name(p.specs[to - 1].decl_name) } else { p.module_variable(lit) }
+    }
+    for i in 0..p.agains.len() {
+        let lit = p.agains[i].lit.clone()
+        if p.agains[i].how != 1 { p.agains[i].var_name = p.module_variable(lit) }
+    }
+}
+
+priv fn member_of(base: str, name: str) -> str { if name.starts_with("\"") || name.starts_with("'") { "$base[$name]" } else { "$base.$name" } }
+
+priv fn P.import_text(p: P, spec: u32) -> str {
+    let s = spec.to_u64()
+    let base = p.imports[p.specs[s].stmt.to_u64()].var_name.clone()
+    if p.specs[s].source == "" { base } else { member_of(base, p.specs[s].source) }
+}
+
+/// Puts a `require()` in place of an import, or before the first code: imports run first wherever they stand.
+priv fn P.put_require(mut p: P, s: u64, e: u64, hazard: bool, text: str) {
+    if s > p.real {
+        p.hoisted.push("$text ")
+        p.drop(s, e, hazard)
+    } else { p.put(s, e, text.clone()) }
+}
+
+priv fn P.write_modules(mut p: P, t: Tables) {
+    let esm = false
+    let again = false
+    for i in 0..p.imports.len() {
+        let (s, e, hazard) = (p.imports[i].s, p.imports[i].e, p.imports[i].hazard)
+        let lit = p.imports[i].lit.clone()
+        if p.imports[i].bare {
+            p.put_require(s, e, hazard, "require($lit);")
+            continue
+        }
+        let any = false
+        let whole = false
+        for j in p.imports[i].from.to_u64()..p.imports[i].to.to_u64() {
+            if !p.specs[j].used { continue }
+            any = true
+            if p.specs[j].source == "" || p.specs[j].source == "default" { whole = true }
+        }
+        if !any {
+            p.drop(s, e, hazard)
+            continue
+        }
+        let v = p.imports[i].var_name.clone()
+        if whole { esm = true }
+        p.put_require(s, e, hazard, if whole { "var $v = __toESM(require($lit));" } else { "var $v = require($lit);" })
+    }
+    for i in 0..p.agains.len() {
+        let (s, e, hazard, whole) = (p.agains[i].s, p.agains[i].e, p.agains[i].hazard, p.agains[i].whole)
+        let (lit, v) = (p.agains[i].lit.clone(), p.agains[i].var_name.clone())
+        if p.agains[i].how == 1 {
+            again = true
+            p.put_require(s, e, hazard, "__reExport(require($lit));")
+            continue
+        }
+        if whole { esm = true }
+        p.put_require(s, e, hazard, if whole { "var $v = __toESM(require($lit));" } else { "var $v = require($lit);" })
+    }
+    p.write_default(t)
+    if p.exports { p.write_exports(t) }
+    if p.hoisted != "" {
+        let text = std.mem.take(mut p.hoisted)
+        p.put(p.real, p.real, text)
+    }
+    if esm || again {
+        p.after.push("\nfunction __copyProps(to, from, except) { if (from && typeof from === \"object\" || typeof from === \"function\") { for (let key of Object.getOwnPropertyNames(from)) if (!Object.prototype.hasOwnProperty.call(to, key) && key !== except) { const desc = Object.getOwnPropertyDescriptor(from, key); Object.defineProperty(to, key, { get: () => from[key], enumerable: !desc || desc.enumerable }); } } return to; }")
+    }
+    if esm { p.after.push("\nfunction __toESM(mod) { const to = mod != null ? Object.create(Object.getPrototypeOf(mod)) : {}; return __copyProps(!mod || !mod.__esModule ? Object.defineProperty(to, \"default\", { value: mod, enumerable: true }) : to, mod); }") }
+    if again { p.after.push("\nfunction __reExport(mod) { __copyProps(module.exports, mod, \"default\"); }") }
+}
+
+priv fn P.write_default(mut p: P, t: Tables) {
+    if p.def.how == 0 { return }
+    if p.default_is_type(t) {
+        p.drop(p.def.s, p.def.end, p.def.hazard)
+        return
+    }
+    let v = p.unique("__default", true)
+    p.outs.push(Out { key: "default", sort: "default", local: v.clone(), use_at: NONE, from: NONE, source: "" })
+    if p.def.how == 1 {
+        p.put(p.def.s, p.def.e, "var $v =")
+        return
+    }
+    // `function __default` where `export default function` was
+    let head = p.text(p.def.s, p.def.e)
+    let kind = head[(std.text.find(head, "default") ?? 0) + 7..head.len()].trim()
+    if kind.starts_with("abstract") { kind = kind[8..kind.len()].trim() }
+    p.put(p.def.s, p.def.e, "$kind $v")
+    let n = p.edits.len() - 1
+    p.edits[n].right = true
+}
+
+/// Sets `module.exports` before anything runs, with a getter for each name, so that others see it change.
+priv fn P.write_exports(mut p: P, t: Tables) {
+    let all: Vec<(str, str)> = []
+    let seen: Set<str> = Set.new()
+    for o in p.outs {
+        if seen.contains(o.sort) { continue }
+        let value = o.local.clone()
+        if o.from != NONE {
+            let base = p.agains[o.from.to_u64()].var_name
+            value = if o.source == "" { base.clone() } else { member_of(base, o.source) }
+        } else if o.use_at != NONE {
+            let r = o.use_at.to_u64()
+            if t.to[r] == .Nothing { continue }
+            value = if p.stands_for(t, r, .Import) is .Some(s) { p.import_text(s.to_u32()) } else { p.name(p.refs[r].name) }
+        }
+        let _ = seen.insert(o.sort.clone())
+        all.push((o.sort.clone(), "${o.key}: () => $value"))
+    }
+    all.sort_by { a, b => a.0.cmp(b.0) }
+    let names: str = ""
+    for a in all { names.push(if names == "" { " ${a.1}" } else { ", ${a.1}" }) }
+    p.prologue("__es();")
+    p.after.push("\nfunction __es() { const to = module.exports = Object.defineProperty({}, \"__esModule\", { value: true }), all = __gives(); for (const name in all) Object.defineProperty(to, name, { get: all[name], enumerable: true }); }\nfunction __gives() { return {$names }; }")
+}
+
+/// Puts code before everything else, where it moves nothing if it can: in place of the first `export`, or into a line
+/// before the first statement.
+priv fn P.prologue(mut p: P, text: str) {
+    if p.hoisted != "" && p.real == p.first {
+        p.hoisted = "$text ${p.hoisted}"
+        return
+    }
+    for i in 0..p.edits.len() {
+        if p.edits[i].s == p.first && p.edits[i].text == "" && p.edits[i].e - p.edits[i].s >= text.len() && p.format == .CommonJS && !p.breaks(p.edits[i].s, p.edits[i].e) {
+            p.edits[i].text = text.clone()
+            return
+        }
+    }
+    let at = p.begin
+    if at > 0 && p.src[0] == '#' && !p.breaks(0, at) {
+        // After the line break of `#!`
+        while at < p.src.len() && p.src[at] != '\n' && p.src[at] != '\r' { at += 1 }
+        if at < p.src.len() { at += 1 }
+        if at < p.src.len() && p.src[at] == '\n' { at += 1 }
+        if at > p.first { at = p.first }
+    }
+    if p.breaks(at, p.first) { p.put(at, at, if at > 0 && p.src[at - 1] != '\n' { ";$text" } else { text.clone() }) } else { p.put(p.first, p.first, "$text ") }
+}
+
+// ---- The text with all changes
+
+priv fn P.written(mut p: P) -> str {
+    p.edits.sort_by { a, b => if a.s != b.s { a.s.cmp(b.s) } else if a.e != b.e && (a.e == a.s || b.e == b.s) { a.e.cmp(b.e) } else if a.e != b.e { b.e.cmp(a.e) } else { a.seq.cmp(b.seq) } }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(p.src.len() + p.src.len() / 8 + 1024)
+    let at: u64 = 0
+    for e in p.edits {
+        if e.s < at { continue }
+        out.push_bytes(p.src.view_of()[at..e.s])
+        p.replace(mut out, e)
+        at = e.e
+    }
+    out.push_bytes(p.src.view_of()[at..p.src.len()])
+    out.push_str(p.after)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// How many bytes at `i` are one line break. 0 if there is none.
+priv fn P.line_break(p: P, i: u64) -> u64 {
+    let c = p.src[i]
+    if c == '\n' || c == '\r' { return 1 }
+    if c == 0xE2 && p.at(i + 1) == 0x80 && (p.at(i + 2) == 0xA8 || p.at(i + 2) == 0xA9) { return 3 }
+    0
+}
+
+priv fn P.replace(p: P, mut out: std.bytes.Bytes, e: Edit) {
+    let i = e.s
+    let skip = e.text.len()
+    if e.right {
+        // Spaces up to where the text has to begin to end with the range.
+        let line = e.s
+        let j = e.s
+        while j < e.e {
+            if p.line_break(j) > 0 { line = j + 1 }
+            j += 1
+        }
+        let from = if e.e - line >= skip { e.e - skip } else { line }
+        p.spaces_for(mut out, e.s, from)
+        out.push_str(e.text)
+        return
+    }
+    out.push_str(e.text)
+    while i < e.e && skip > 0 && p.line_break(i) == 0 {
+        i += 1
+        while i < e.e && p.src[i] >= 128 && p.src[i] < 192 { i += 1 }
+        skip -= 1
+    }
+    p.spaces_for(mut out, i, e.e)
+}
+
+priv fn P.spaces_for(p: P, mut out: std.bytes.Bytes, s: u64, e: u64) {
+    let i = s
+    while i < e {
+        let n = p.line_break(i)
+        if n > 0 {
+            out.push_bytes(p.src.view_of()[i..i + n])
+            i += n
+        } else {
+            let c = p.src[i]
+            if c < 128 || c >= 192 { out.push_byte(if c == '\t' { '\t' } else { ' ' }) }
+            i += 1
+        }
+    }
+}

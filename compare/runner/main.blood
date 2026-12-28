@@ -1,0 +1,40 @@
+namespace compare
+
+/// `runner <esm|cjs|script> <list>`: turns each file named in `list`, one per line, into JavaScript. Files that end in x go
+/// through JSX first. Writes `ok|bad <microseconds> <bytes>`, a line break and the bytes for each.
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            let args = std.os.args()
+            let format: typescript.Format = match args[0] {
+                "cjs" => .CommonJS
+                "esm" => .Module
+                _ => .Script
+            }
+            let out = std.bytes.Bytes.new()
+            for path in std.sys.Fs.read_text(args[1])?.lines() {
+                let src = std.sys.Fs.read_text(path)?
+                let from = std.perf.now_ns()
+                let made = try turned(src, path.ends_with("x"), format)
+                let us = (std.perf.now_ns() - from) / 1000
+                let (word, text) = match made {
+                    .Ok(code) => ("ok", code.clone())
+                    .Err(e) => ("bad", e.message.clone())
+                }
+                out.push_str("$word $us ${text.len()}\n$text")
+            }
+            std.sys.Stdio.write_out(out.view_of())?
+            0
+        } catch {
+            _ => {
+                std.sys.Stdio.eprintln("can't read the files")
+                1
+            }
+        }
+    }
+}
+
+fn turned(src: str, jsx: bool, format: typescript.Format) -> str fails { typescript.Bad } {
+    if !jsx { return typescript.strip(src, "a.ts", format)? }
+    typescript.strip(typescript.jsx.calls(src, "a.ts", typescript.jsx.Names {})?, "a.ts", format)?
+}

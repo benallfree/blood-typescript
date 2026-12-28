@@ -1,0 +1,31 @@
+namespace typescript.jsx
+
+test "elements, attributes and children" {
+    assert calls("const a = <b>hi</b>", "a.tsx", Names {})? == "const a = __h(\"b\", null, \"hi\")"
+    assert calls("return <><a href=\"/x?a=1&amp;b\" hidden data-n={1 + 2} {...p} /></>", "a.tsx", Names {})? == "return __h(__Fragment, null, __h(\"a\", { \"href\": \"/x?a=1&b\", \"hidden\": true, \"data-n\": 1 + 2, ...p }))"
+    assert calls("f(<Row.Cell x='1'>{list.map(i => <li>{i}</li>)} &nbsp;b{/* no */}</Row.Cell>)", "a.tsx", Names {})? == "f(__h(Row.Cell, { \"x\": \"1\" }, list.map(i => __h(\"li\", null, i)), \" \u{A0}b\"))"
+}
+
+test "lines stay where they are" {
+    let out = calls("let a = <p\n  id=\"x\">\n  one\n  two\n  {y}\n</p>\nb()", "a.tsx", Names {})?
+    assert out == "let a = __h(\"p\", { \"id\": \"x\" }, \"one two\", \n\n\n\ny\n)\nb()"
+}
+
+test "what isn't an element" {
+    for same in ["if (a < b && c > d) f<T>(x)", "let r = /<a>/.test('<b>') ? `<i>$${a < b}</i>` : 1 / 2 / 3", "const f = <T,>(x: Array<T>) => x // <a>", "function g(x: Map<string, number>): Promise<void> {}"] { assert calls(same, "a.tsx", Names {})? == same }
+    assert calls("x = `a$${<b/>}c`", "a.tsx", Names {})? == "x = `a$${__h(\"b\", null)}c`"
+}
+
+test "mistakes" {
+    assert (try calls("let a = <b>\n</i>", "p/a.tsx", Names {})) is .Err(e) && e.message == "p/a.tsx:2:3: Unexpected closing \"i\" tag does not match opening \"b\" tag"
+    assert (try calls("<b>", "a.tsx", Names {})) is .Err(e) && e.message.contains("end of file")
+}
+
+test "names of the caller" {
+    let names = Names { element: "React.createElement", fragment: "React.Fragment" }
+    assert calls("x = <><b/></>", "a.tsx", names)? == "x = React.createElement(React.Fragment, null, React.createElement(\"b\", null))"
+}
+
+test "characters by number" {
+    assert calls("x = <b>&#65;&#xe9;&#x20AC;&#x1F600;&#xD800;&#9999999;</b>", "a.tsx", Names {})? == "x = __h(\"b\", null, \"Aé€😀&#xD800;&#9999999;\")"
+}

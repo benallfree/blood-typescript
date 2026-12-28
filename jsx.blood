@@ -1,0 +1,427 @@
+namespace typescript.jsx
+
+// JSX: turns `<a href={x}>text</a>` into calls of a function, in place, so that errors name the lines of the source. What
+// isn't JSX stays as it is; [[typescript.strip]] takes the types out afterwards.
+
+/// What the calls name: a function that takes `(tag, props, ...children)`, and the tag of `<>`. Both are written into the
+/// code as they are, so `React.createElement` works too.
+pub struct Names { pub element: str = "__h", pub fragment: str = "__Fragment" }
+
+priv struct Reader {
+    src: Vec<u8>
+    at: u64
+    out: Vec<u8>
+    /// Line breaks of the source that `out` doesn't have yet.
+    owed: u64
+    name: str
+    names: Names
+}
+
+/// The words after which an expression starts.
+const BEFORE: [str; 17] = ["return", "typeof", "case", "in", "of", "do", "else", "void", "delete", "throw", "new", "instanceof", "await", "yield", "default", "extends", "satisfies"]
+
+const ENTITIES: [(str, str); 27] = [
+    ("amp", "&"), ("lt", "<"), ("gt", ">"), ("quot", "\""), ("apos", "'"), ("nbsp", "\u{A0}"), ("copy", "\u{A9}"), ("reg", "\u{AE}"), ("hellip", "\u{2026}")
+    ("mdash", "\u{2014}"), ("ndash", "\u{2013}"), ("middot", "\u{B7}"), ("times", "\u{D7}"), ("larr", "\u{2190}"), ("rarr", "\u{2192}"), ("uarr", "\u{2191}"), ("darr", "\u{2193}")
+    ("laquo", "\u{AB}"), ("raquo", "\u{BB}"), ("lsquo", "\u{2018}"), ("rsquo", "\u{2019}"), ("ldquo", "\u{201C}"), ("rdquo", "\u{201D}"), ("bull", "\u{2022}")
+    ("lsaquo", "\u{2039}"), ("rsaquo", "\u{203A}"), ("deg", "\u{B0}")
+]
+
+/// The file with its JSX as calls: `__h(tag, props, ...children)`, with the names the caller picks. `name` is the file's
+/// in errors. Types stay: give the result to [[typescript.strip]].
+pub fn calls(src: str, name: str, names: Names) -> str fails { typescript.Bad } {
+    let r = Reader { src: std.bytes.of_str(src), at: 0, out: [], owed: 0, name: name.clone(), names: names.clone() }
+    code(mut r, false)?
+    std.text.from_utf8_lossy(r.out)
+}
+
+priv fn Reader.peek(r: Reader, ahead: u64) -> u8 { if r.at + ahead < r.src.len() { r.src[r.at + ahead] } else { 0 } }
+priv fn Reader.over(r: Reader) -> bool { r.at >= r.src.len() }
+
+/// Takes bytes over as they are.
+priv fn Reader.keep(mut r: Reader, n: u64) {
+    for _ in 0..n {
+        if r.over() { return }
+        r.out.push(r.src[r.at])
+        r.at += 1
+    }
+}
+
+/// Leaves bytes out.
+priv fn Reader.skip(mut r: Reader, n: u64) {
+    for _ in 0..n {
+        if r.over() { return }
+        if r.src[r.at] == '\n' { r.owed += 1 }
+        r.at += 1
+    }
+}
+
+priv fn Reader.say(mut r: Reader, text: str) { for b in std.bytes.of_str(text) { r.out.push(b) } }
+
+priv fn Reader.settle(mut r: Reader) {
+    while r.owed > 0 {
+        r.out.push('\n')
+        r.owed -= 1
+    }
+}
+
+priv fn Reader.bad(r: Reader, at: u64, text: str) -> typescript.Bad {
+    let line: u64 = 1
+    let from: u64 = 0
+    for i in 0..std.num.min(at, r.src.len()) {
+        if r.src[i] == '\n' {
+            line += 1
+            from = i + 1
+        }
+    }
+    let column = at - from + 1
+    typescript.Bad { message: "${r.name}:$line:$column: $text", text: text.clone(), line, column }
+}
+
+priv fn starts_name(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$' || c >= 128 }
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+priv fn in_name(c: u8) -> bool { starts_name(c) || is_digit(c) }
+priv fn is_space(c: u8) -> bool { c == ' ' || c == '\n' || c == '\t' || c == '\r' }
+
+/// Goes through code until its end, or until the `}` that closes what it is in, which stays unread.
+priv fn code(mut r: Reader, inner: bool) fails { typescript.Bad } {
+    let from = r.at
+    let depth: u64 = 0
+    // Whether an expression may start here, so that `<` begins an element and `/` a regular expression.
+    let fresh = true
+    while !r.over() {
+        let c = r.peek(0)
+        if is_space(c) {
+            r.keep(1)
+            continue
+        }
+        if c == '/' && (r.peek(1) == '/' || r.peek(1) == '*') {
+            r.keep(comment_length(r))
+            continue
+        }
+        if c == '}' && depth == 0 && inner { return }
+        if c == '"' || c == '\'' {
+            r.keep(string_length(r))
+            fresh = false
+            continue
+        }
+        if c == '`' {
+            template(mut r)?
+            fresh = false
+            continue
+        }
+        if starts_name(c) {
+            fresh = word(mut r)
+            continue
+        }
+        if is_digit(c) {
+            while in_name(r.peek(0)) || (r.peek(0) == '.' && is_digit(r.peek(1))) { r.keep(1) }
+            fresh = false
+            continue
+        }
+        if c == '/' && fresh {
+            r.keep(regex_length(r))
+            fresh = false
+            continue
+        }
+        if c == '<' && fresh && (r.peek(1) == '>' || starts_name(r.peek(1))) && !type_params(r) {
+            element(mut r)?
+            fresh = false
+            continue
+        }
+        if c == '{' { depth += 1 }
+        if c == '}' && depth > 0 { depth -= 1 }
+        if (c == '+' || c == '-') && r.peek(1) == c {
+            r.keep(2)
+            continue
+        }
+        // `a!` is a value too.
+        if c != '!' || r.peek(1) == '=' { fresh = c != ')' && c != ']' }
+        r.keep(1)
+    }
+    if inner { fail r.bad(from, "Expected \"}\" but found end of file") }
+}
+
+/// Takes a word over. Says whether an expression may follow.
+priv fn word(mut r: Reader) -> bool {
+    let from = r.at
+    while in_name(r.peek(0)) { r.keep(1) }
+    if from > 0 && r.src[from - 1] == '.' && !(from > 1 && r.src[from - 2] == '.') { return false }
+    let text = std.text.from_utf8_lossy(r.src.view_of()[from..r.at])
+    for w in BEFORE { if w == text { return true } }
+    false
+}
+
+/// `<T,>(...)` and `<T extends U>(...)` are the types of a function.
+priv fn type_params(r: Reader) -> bool {
+    let i: u64 = 1
+    while in_name(r.peek(i)) { i += 1 }
+    while is_space(r.peek(i)) { i += 1 }
+    if r.peek(i) == ',' { return true }
+    let word = std.bytes.of_str("extends")
+    for k in 0..word.len() { if r.peek(i + k) != word[k] { return false } }
+    is_space(r.peek(i + 7))
+}
+
+priv fn comment_length(r: Reader) -> u64 {
+    let n: u64 = 2
+    if r.peek(1) == '/' {
+        while r.at + n < r.src.len() && r.peek(n) != '\n' { n += 1 }
+        return n
+    }
+    while r.at + n < r.src.len() && !(r.peek(n) == '*' && r.peek(n + 1) == '/') { n += 1 }
+    n + 2
+}
+
+priv fn string_length(r: Reader) -> u64 {
+    let quote = r.peek(0)
+    let n: u64 = 1
+    while r.at + n < r.src.len() && r.peek(n) != quote && r.peek(n) != '\n' { n += if r.peek(n) == '\\' { 2 } else { 1 } }
+    n + 1
+}
+
+priv fn regex_length(r: Reader) -> u64 {
+    let n: u64 = 1
+    let listed = false
+    while r.at + n < r.src.len() && r.peek(n) != '\n' {
+        let c = r.peek(n)
+        if c == '\\' {
+            n += 2
+            continue
+        }
+        if c == '[' { listed = true }
+        if c == ']' { listed = false }
+        n += 1
+        if c == '/' && !listed { break }
+    }
+    n
+}
+
+priv fn template(mut r: Reader) fails { typescript.Bad } {
+    r.keep(1)
+    while !r.over() && r.peek(0) != '`' {
+        if r.peek(0) == '\\' {
+            r.keep(2)
+        } else if r.peek(0) == '$' && r.peek(1) == '{' {
+            r.keep(2)
+            code(mut r, true)?
+            r.keep(1)
+        } else { r.keep(1) }
+    }
+    r.keep(1)
+}
+
+/// The part of a tag that is its name or that of an attribute.
+priv fn tag_name(mut r: Reader) -> str {
+    let from = r.at
+    while in_name(r.peek(0)) || r.peek(0) == '-' || r.peek(0) == '.' || r.peek(0) == ':' { r.skip(1) }
+    std.text.from_utf8_lossy(r.src.view_of()[from..r.at])
+}
+
+priv fn gap(mut r: Reader) {
+    loop {
+        if is_space(r.peek(0)) { r.skip(1) } else if r.peek(0) == '/' && (r.peek(1) == '/' || r.peek(1) == '*') { r.skip(comment_length(r)) } else { return }
+    }
+}
+
+priv fn element(mut r: Reader) fails { typescript.Bad } {
+    let from = r.at
+    r.skip(1)
+    let tag = tag_name(mut r)
+    let first = if tag == "" { 0 } else { std.bytes.of_str(tag)[0] }
+    let plain = (first >= 'a' && first <= 'z' && !tag.contains(".")) || tag.contains("-")
+    let what = if tag == "" { r.names.fragment.clone() } else if plain { quoted(tag) } else { tag.clone() }
+    r.say("${r.names.element}($what, ")
+    let closed = props(mut r)?
+    if !closed { children(mut r, tag, from)? }
+    r.settle()
+    r.say(")")
+}
+
+/// The attributes. Says whether the tag closes itself.
+priv fn props(mut r: Reader) -> bool fails { typescript.Bad } {
+    let any = false
+    loop {
+        gap(mut r)
+        if r.over() { fail r.bad(r.at, "Expected \">\" but found end of file") }
+        let c = r.peek(0)
+        if c == '>' || (c == '/' && r.peek(1) == '>') {
+            r.say(if any { " }" } else { "null" })
+            r.skip(if c == '>' { 1 } else { 2 })
+            return c == '/'
+        }
+        r.say(if any { ", " } else { "{ " })
+        any = true
+        if c == '{' {
+            r.skip(1)
+            r.settle()
+            code(mut r, true)?
+            r.skip(1)
+            continue
+        }
+        let name = tag_name(mut r)
+        if name == "" { fail r.bad(r.at, "Unexpected ${quoted(std.text.from_utf8_lossy([c]))}") }
+        r.say("${quoted(name)}: ")
+        gap(mut r)
+        if r.peek(0) != '=' {
+            r.say("true")
+            continue
+        }
+        r.skip(1)
+        gap(mut r)
+        value(mut r)?
+    }
+}
+
+priv fn value(mut r: Reader) fails { typescript.Bad } {
+    let c = r.peek(0)
+    if c == '{' {
+        r.skip(1)
+        r.settle()
+        code(mut r, true)?
+        r.skip(1)
+        return
+    }
+    if c == '<' { return element(mut r)? }
+    if c != '"' && c != '\'' { fail r.bad(r.at, "Expected \"{\" or a string") }
+    r.skip(1)
+    let from = r.at
+    while !r.over() && r.peek(0) != c { r.skip(1) }
+    r.say(quoted(decoded(std.text.from_utf8_lossy(r.src.view_of()[from..r.at]))))
+    r.skip(1)
+}
+
+priv fn children(mut r: Reader, tag: str, opened: u64) fails { typescript.Bad } {
+    loop {
+        if r.over() { fail r.bad(r.at, "Unexpected end of file before a closing ${if tag == "" { "fragment" } else { quoted(tag) }} tag") }
+        if r.peek(0) == '<' && r.peek(1) == '/' {
+            let at = r.at
+            r.skip(2)
+            gap(mut r)
+            let end = tag_name(mut r)
+            gap(mut r)
+            if end != tag { fail r.bad(at + 2, "Unexpected closing ${quoted(end)} tag does not match opening ${quoted(tag)} tag") }
+            r.skip(1)
+            return
+        }
+        if r.peek(0) == '<' {
+            r.say(", ")
+            element(mut r)?
+            continue
+        }
+        if r.peek(0) == '{' {
+            r.skip(1)
+            gap(mut r)
+            if r.peek(0) != '}' {
+                r.say(", ")
+                r.settle()
+                code(mut r, true)?
+            }
+            r.skip(1)
+            continue
+        }
+        let from = r.at
+        while !r.over() && r.peek(0) != '<' && r.peek(0) != '{' { r.skip(1) }
+        let text = shown(std.text.from_utf8_lossy(r.src.view_of()[from..r.at]))
+        if text != "" { r.say(", ${quoted(text)}") }
+    }
+}
+
+/// The text between tags as JSX counts it: lines without the spaces around them, joined with one space.
+priv fn shown(text: str) -> str {
+    let lines = text.split("\n")
+    let out: Vec<str> = []
+    for i in 0..lines.len() {
+        let line = lines[i].clone()
+        let from: u64 = 0
+        let to = line.len()
+        let b = std.bytes.of_str(line)
+        if i > 0 { while from < to && is_space(b[from]) { from += 1 } }
+        if i + 1 < lines.len() { while to > from && is_space(b[to - 1]) { to -= 1 } }
+        if to > from { out.push(decoded(line[from..to].clone())) }
+    }
+    std.text.join(out, " ")
+}
+
+priv fn decoded(text: str) -> str {
+    if !text.contains("&") { return text.clone() }
+    let out: str = ""
+    let rest: str = text.clone()
+    while (try std.text.find(rest, "&")) is .Ok(at) {
+        out.push(rest[0..at])
+        let tail: str = rest[at + 1..rest.len()].clone()
+        let end = std.text.find(tail, ";") ?? 0
+        let known = if end == 0 || end > 10 { Option<str>.None } else { entity(tail[0..end].clone()) }
+        if known is .Some(s) {
+            out.push(s)
+            rest = tail[end + 1..tail.len()].clone()
+        } else {
+            out.push("&")
+            rest = tail
+        }
+    }
+    out.push(rest)
+    out
+}
+
+priv fn entity(name: str) -> Option<str> {
+    if name.starts_with("#") {
+        let hex = name.starts_with("#x") || name.starts_with("#X")
+        let cut: u64 = if hex { 2 } else { 1 }
+        let digits: str = name[cut..name.len()].clone()
+        let n: u32 = 0
+        for b in std.bytes.of_str(digits) {
+            let d = if is_digit(b) { b - '0' } else if hex && b >= 'a' && b <= 'f' { b - 'a' + 10 } else if hex && b >= 'A' && b <= 'F' { b - 'A' + 10 } else { return .None }
+            n = n * (if hex { 16 } else { 10 }) + d.to_u32()
+        }
+        return character(n)
+    }
+    for (known, text) in ENTITIES { if known == name { return .Some(text.clone()) } }
+    .None
+}
+
+/// The character with this number, if there is one.
+priv fn character(n: u32) -> Option<str> {
+    if n > 0x10FFFF || (n >= 0xD800 && n < 0xE000) { return .None }
+    let b: Vec<u8> = []
+    if n < 0x80 { b.push(n.to_u8()) } else {
+        if n < 0x800 { b.push((0xC0 | (n >> 6)).to_u8()) } else {
+            if n < 0x10000 { b.push((0xE0 | (n >> 12)).to_u8()) } else {
+                b.push((0xF0 | (n >> 18)).to_u8())
+                b.push((0x80 | ((n >> 12) & 63)).to_u8())
+            }
+            b.push((0x80 | ((n >> 6) & 63)).to_u8())
+        }
+        b.push((0x80 | (n & 63)).to_u8())
+    }
+    .Some(std.text.from_utf8_lossy(b))
+}
+
+/// The text as a string literal.
+priv fn quoted(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len() + 2)
+    out.push_byte('"')
+    for i in 0..text.len() {
+        let c: u8 = text.byte(i)
+        if c == '"' || c == '\\' {
+            out.push_byte('\\')
+            out.push_byte(c)
+        } else if c >= 32 {
+            out.push_byte(c)
+        } else if c == '\n' {
+            out.push_str("\\n")
+        } else if c == '\r' {
+            out.push_str("\\r")
+        } else if c == '\t' {
+            out.push_str("\\t")
+        } else {
+            out.push_str("\\u00")
+            out.push_byte(HEX[(c >> 4).to_u64()])
+            out.push_byte(HEX[(c & 15).to_u64()])
+        }
+    }
+    out.push_byte('"')
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+const HEX: [u8; 16] = b"0123456789abcdef"
