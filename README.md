@@ -102,14 +102,11 @@ node compare.mjs list.txt --show 10
 Measured on 2026-12-28 on an M1 Max against esbuild 0.28.2, which was called as a Go library so that passing data between processes doesn't count. Other programs kept the machine busy (load average 41 on 10 cores).
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="compare/charts/speed-dark.svg">
-  <img src="compare/charts/speed-light.svg" alt="Bar chart of the time per file. This package takes 0.08 to 1.3 ms, esbuild 0.45 to 6.1 ms. The table below has the numbers.">
+  <source media="(prefers-color-scheme: dark)" srcset="compare/charts/zod-dark.svg">
+  <img src="compare/charts/zod-light.svg" alt="Bar chart. Time: blood-typescript 1.0 ms, esbuild 4.8 ms. Peak memory: blood-typescript 2.5 MB, esbuild 8.1 MB.">
 </picture>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="compare/charts/memory-dark.svg">
-  <img src="compare/charts/memory-light.svg" alt="Bar chart of the peak memory per file. This package takes 1.4 to 2.9 MB, esbuild 5.7 to 9.9 MB. The table below has the numbers.">
-</picture>
+The chart is for zod's `core/schemas.ts`, 4,317 lines. Over all seven files this package takes 0.08 to 1.3 ms and 1.4 to 2.9 MB, and esbuild 0.45 to 6.1 ms and 5.7 to 9.9 MB.
 
 The memory is the peak of a small program that reads one file and turns it into JavaScript once. Before it starts on the file, that program takes 1.2 to 1.4 MB with this package and 4.0 to 4.5 MB with esbuild, most of which is Go's runtime.
 
@@ -144,7 +141,7 @@ Peak memory of the process in MB, as macOS counts it (`peak memory footprint`), 
 
 </details>
 
-To repeat it on macOS, with Go installed and after `./build.sh`. The second command also draws the graphs again:
+To repeat it on macOS, with Go installed and after `./build.sh`. The second command also draws the chart again, for the first file of the list:
 
 ```bash
 cd compare/esbuild-speed && go build -o ../build/esbuild-speed .
