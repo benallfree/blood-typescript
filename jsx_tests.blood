@@ -50,3 +50,21 @@ test "characters by name" {
     assert calls("x = <b a='&eacute;'>&hearts;&euro;&bogus;&amp;amp;</b>", "a.tsx", Names {})? == "x = __h(\"b\", { \"a\": \"\u{E9}\" }, \"\u{2665}\u{20AC}&bogus;&amp;\")"
     assert (try calls("x = <a>></a>", "a.tsx", Names {})) is .Err(e) && e.message == "a.tsx:1:8: The character \">\" is not valid inside a JSX element" && e.line == 1 && e.column == 8
 }
+
+test "deep nesting is an error" {
+    for (open, middle, close) in [("<a>", "", "</a>"), ("<a>{", "1", "}</a>"), ("<a b=", "<c/>", "/>"), ("`$${", "1", "}`")] {
+        for n in [60u64, 5000] {
+            let src: str = "x = "
+            for _ in 0..n { src.push(open) }
+            src.push(middle)
+            for _ in 0..n { src.push(close) }
+            let got = try calls(src, "a.tsx", Names {})
+            assert if n == 60 { got is .Ok(_) } else { got is .Err(e) && e.text == "The code is nested too deeply" }
+        }
+    }
+    // Side by side isn't nested.
+    let flat: str = "x = <a>"
+    for _ in 0..5000 { flat.push("<b>{1}</b>") }
+    flat.push("</a>")
+    assert (try calls(flat, "a.tsx", Names {})) is .Ok(_)
+}

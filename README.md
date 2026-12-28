@@ -38,7 +38,7 @@ Both fail with `typescript.Bad`: `message` is `<name>:<line>:<column>: <text>` i
 - Imports that are never used as a value are removed, also from `.jsx` files, as esbuild does for TypeScript.
 - `using` stays as it is, and so does the old `import … assert { … }`. The engine has to know them.
 - `accessor` works only with a plain name.
-- The parser refuses code nested more than 250 levels deep. The worst case needs a stack of 1 MB; 512 KB is too little.
+- Both steps refuse code nested more than 250 levels deep, with an ordinary error. The worst case needs a stack of 1 MB; 512 KB is too little. Long flat code, such as 100,000 `a +` or `else if`, isn't limited.
 - Mistakes that don't stop the parser, such as declaring a name twice, are left to the engine.
 - JSX props are written with quoted keys, and the automatic React runtime (`react/jsx-runtime`) isn't there.
 
@@ -108,4 +108,5 @@ The code comes from BloodBase, the Blood port of PocketOne: branch `bloodbase`, 
 - `Bad` has `text`, `line` and `column`, and both steps fail with the same type.
 - `jsx.calls` takes the names to call.
 - JSX: all 253 named characters instead of 27, elements after `if (…)`, `for (…)` and `while (…)`, types on components (`<List<string> />`), `<const T,>(…) =>`, spaces inside tags, and an error for a stray `>` or `}` in text.
+- JSX: deep nesting is an error. Before, it overflowed the stack and ended the program.
 - CommonJS: a module that declares its own `module`, `exports` or `require` gets another name for it. Before, the output of 9 files didn't parse.

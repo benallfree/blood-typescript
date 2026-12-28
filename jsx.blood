@@ -15,6 +15,15 @@ priv struct Reader {
     owed: u64
     name: str
     names: Names
+    depth: u32
+}
+
+// How deep elements and the code in them may nest, each counted. The worst case fits a thread's stack of a megabyte.
+const DEEPEST: u32 = 250
+
+priv fn Reader.deep(mut r: Reader) fails { typescript.Bad } {
+    r.depth += 1
+    if r.depth > DEEPEST { fail r.bad(r.at, "The code is nested too deeply") }
 }
 
 /// The words after which an expression starts.
@@ -69,7 +78,7 @@ const ENTITIES: [(str, u32); 253] = [
 /// The file with its JSX as calls: `__h(tag, props, ...children)`, with the names the caller picks. `name` is the file's
 /// in errors. Types stay: give the result to [[typescript.strip]].
 pub fn calls(src: str, name: str, names: Names) -> str fails { typescript.Bad } {
-    let r = Reader { src: std.bytes.of_str(src), at: 0, out: [], owed: 0, name: name.clone(), names: names.clone() }
+    let r = Reader { src: std.bytes.of_str(src), at: 0, out: [], owed: 0, name: name.clone(), names: names.clone(), depth: 0 }
     code(mut r, false)?
     std.text.from_utf8_lossy(r.out)
 }
@@ -124,6 +133,7 @@ priv fn is_space(c: u8) -> bool { c == ' ' || c == '\n' || c == '\t' || c == '\r
 
 /// Goes through code until its end, or until the `}` that closes what it is in, which stays unread.
 priv fn code(mut r: Reader, inner: bool) fails { typescript.Bad } {
+    r.deep()?
     let from = r.at
     let depth: u64 = 0
     // Whether an expression may start here, so that `<` begins an element and `/` a regular expression.
@@ -141,7 +151,10 @@ priv fn code(mut r: Reader, inner: bool) fails { typescript.Bad } {
             r.keep(comment_length(r))
             continue
         }
-        if c == '}' && depth == 0 && inner { return }
+        if c == '}' && depth == 0 && inner {
+            r.depth -= 1
+            return
+        }
         if c == '"' || c == '\'' {
             r.keep(string_length(r))
             fresh = false
@@ -324,6 +337,7 @@ priv fn gap(mut r: Reader) {
 }
 
 priv fn element(mut r: Reader) fails { typescript.Bad } {
+    r.deep()?
     let from = r.at
     r.skip(1)
     gap(mut r)
@@ -340,6 +354,7 @@ priv fn element(mut r: Reader) fails { typescript.Bad } {
     if !closed { children(mut r, tag, from)? }
     r.settle()
     r.say(")")
+    r.depth -= 1
 }
 
 /// The attributes. Says whether the tag closes itself.
