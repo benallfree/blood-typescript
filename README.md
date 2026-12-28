@@ -44,7 +44,7 @@ Both fail with `typescript.Bad`: `message` is `<name>:<line>:<column>: <text>` i
 
 ### Decorators
 
-Recommendation: don't add them now. 70 of the 10,779 files below have some. 40 of those are AssemblyScript, which isn't TypeScript, and 21 are xterm's, which need the old `experimentalDecorators`. The other 9 use decorators in 5 projects.
+Recommendation: don't add them now. 70 of the 10,779 files below have some. 42 of those come with AssemblyScript, which isn't TypeScript, and 21 are xterm's, which need the old `experimentalDecorators`. The other 7 are in 4 projects: dofs, dterm, grpc-js and signal-utils.
 
 If a program needs them, the standard ones (`accessor` and `context` objects) should come first, rewritten as esbuild does it for ES2022: that needs helper functions in the output and a fixed order for class members. `experimentalDecorators` is a separate feature with other rules. Angular, NestJS and TypeORM need it, together with type metadata.
 
