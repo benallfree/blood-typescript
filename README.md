@@ -120,7 +120,7 @@ These charts measure one thing: turning a single TypeScript or TSX file into Jav
 
 Even in this one task, esbuild does more work. It builds a syntax tree and prints the whole file again from it, while this package copies the source and changes parts of it. esbuild can also work on several files at once, which isn't measured here.
 
-On seven files, this package is 1.1 to 5.2 times as fast as esbuild and uses 0.24 to 0.45 times as much memory. The charts call it "blood".
+On seven files, this package is 1.1 to 5.2 times as fast as esbuild and uses 0.24 to 0.45 times as much memory. The charts call it "blood", and "2x better" in them means that esbuild takes twice the time or memory.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="compare/charts/time-dark.svg">

@@ -12,6 +12,9 @@ const themes = {
 const names = ["blood", "esbuild"]
 const [width, left, right, top, bar, gap, row] = [760, 250, 690, 84, 14, 2, 46]
 
+// How the first value compares with the second, where less is better.
+const compared = (own, other) => own <= other ? `${(other / own).toFixed(1)}x better` : `${(own / other).toFixed(1)}x worse`
+
 // `rows` hold a file and its two values. The bars start at zero and the scale is linear.
 function chart(name, title, unit, digits, rows, ticks) {
   const x = v => left + (right - left) * v / Math.max(ticks.at(-1), ...rows.flatMap(r => r.values))
@@ -27,7 +30,7 @@ function chart(name, title, unit, digits, rows, ticks) {
         `<text x="${left - 12}" y="${top + row * (n + 0.5) + 4.5}" text-anchor="end" fill="${c.ink}">${r.file}</text>`,
         ...r.values.map((v, i) => {
           const y = first + i * (bar + gap), w = x(v) - left, round = Math.min(3, w)
-          return `<path d="M${left} ${y}h${(w - round).toFixed(1)}a${round} ${round} 0 0 1 ${round} ${round}v${bar - 2 * round}a${round} ${round} 0 0 1 -${round} ${round}H${left}z" fill="${c.bars[i]}"/><text x="${(x(v) + 7).toFixed(1)}" y="${y + 11.5}" font-size="12" fill="${c.ink}" stroke="${c.bg}" stroke-width="4" paint-order="stroke">${v.toFixed(digits)}</text>`
+          return `<path d="M${left} ${y}h${(w - round).toFixed(1)}a${round} ${round} 0 0 1 ${round} ${round}v${bar - 2 * round}a${round} ${round} 0 0 1 -${round} ${round}H${left}z" fill="${c.bars[i]}"/><text x="${(x(v) + 7).toFixed(1)}" y="${y + 11.5}" font-size="12" fill="${c.ink}" stroke="${c.bg}" stroke-width="4" paint-order="stroke">${v.toFixed(digits)}${i ? "" : ` (${compared(...r.values)})`}</text>`
         }),
       ]
     })

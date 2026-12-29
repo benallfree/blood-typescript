@@ -9,24 +9,24 @@
 <path d="M516.7 84V406" stroke="#d8dee4"/><text x="516.7" y="75" text-anchor="middle" font-size="12" fill="#59636e">6 MB</text>
 <path d="M605.6 84V406" stroke="#d8dee4"/><text x="605.6" y="75" text-anchor="middle" font-size="12" fill="#59636e">8 MB</text>
 <text x="238" y="111.5" text-anchor="end" fill="#1f2328">onnxruntime-web ort-generated.ts</text>
-<path d="M250 92h108.1a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3H250z" fill="#257de0"/><text x="368.1" y="103.5" font-size="12" fill="#1f2328" stroke="#ffffff" stroke-width="4" paint-order="stroke">2.5</text>
+<path d="M250 92h108.1a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3H250z" fill="#257de0"/><text x="368.1" y="103.5" font-size="12" fill="#1f2328" stroke="#ffffff" stroke-width="4" paint-order="stroke">2.5 (4.0x better)</text>
 <path d="M250 108h437.0a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3H250z" fill="#8c959f"/><text x="697.0" y="119.5" font-size="12" fill="#1f2328" stroke="#ffffff" stroke-width="4" paint-order="stroke">9.9</text>
 <text x="238" y="157.5" text-anchor="end" fill="#1f2328">zod schemas.ts</text>
-<path d="M250 138h108.1a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3H250z" fill="#257de0"/><text x="368.1" y="149.5" font-size="12" fill="#1f2328" stroke="#ffffff" stroke-width="4" paint-order="stroke">2.5</text>
+<path d="M250 138h108.1a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3H250z" fill="#257de0"/><text x="368.1" y="149.5" font-size="12" fill="#1f2328" stroke="#ffffff" stroke-width="4" paint-order="stroke">2.5 (3.2x better)</text>
 <path d="M250 154h357.0a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3H250z" fill="#8c959f"/><text x="617.0" y="165.5" font-size="12" fill="#1f2328" stroke="#ffffff" stroke-width="4" paint-order="stroke">8.1</text>
 <text x="238" y="203.5" text-anchor="end" fill="#1f2328">hls.js base-stream-controller.ts</text>
-<path d="M250 184h85.9a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3H250z" fill="#257de0"/><text x="345.9" y="195.5" font-size="12" fill="#1f2328" stroke="#ffffff" stroke-width="4" paint-order="stroke">2.0</text>
+<path d="M250 184h85.9a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3H250z" fill="#257de0"/><text x="345.9" y="195.5" font-size="12" fill="#1f2328" stroke="#ffffff" stroke-width="4" paint-order="stroke">2.0 (3.5x better)</text>
 <path d="M250 200h303.7a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3H250z" fill="#8c959f"/><text x="563.7" y="211.5" font-size="12" fill="#1f2328" stroke="#ffffff" stroke-width="4" paint-order="stroke">6.9</text>
 <text x="238" y="249.5" text-anchor="end" fill="#1f2328">Shrinking.tsx</text>
-<path d="M250 230h85.9a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3H250z" fill="#257de0"/><text x="345.9" y="241.5" font-size="12" fill="#1f2328" stroke="#ffffff" stroke-width="4" paint-order="stroke">2.0</text>
+<path d="M250 230h85.9a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3H250z" fill="#257de0"/><text x="345.9" y="241.5" font-size="12" fill="#1f2328" stroke="#ffffff" stroke-width="4" paint-order="stroke">2.0 (3.5x better)</text>
 <path d="M250 246h303.7a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3H250z" fill="#8c959f"/><text x="563.7" y="257.5" font-size="12" fill="#1f2328" stroke="#ffffff" stroke-width="4" paint-order="stroke">6.9</text>
 <text x="238" y="295.5" text-anchor="end" fill="#1f2328">@cloudflare/workers-types</text>
-<path d="M250 276h125.9a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3H250z" fill="#257de0"/><text x="385.9" y="287.5" font-size="12" fill="#1f2328" stroke="#ffffff" stroke-width="4" paint-order="stroke">2.9</text>
+<path d="M250 276h125.9a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3H250z" fill="#257de0"/><text x="385.9" y="287.5" font-size="12" fill="#1f2328" stroke="#ffffff" stroke-width="4" paint-order="stroke">2.9 (2.2x better)</text>
 <path d="M250 292h285.9a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3H250z" fill="#8c959f"/><text x="545.9" y="303.5" font-size="12" fill="#1f2328" stroke="#ffffff" stroke-width="4" paint-order="stroke">6.5</text>
 <text x="238" y="341.5" text-anchor="end" fill="#1f2328">ajv index.ts</text>
-<path d="M250 322h68.1a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3H250z" fill="#257de0"/><text x="328.1" y="333.5" font-size="12" fill="#1f2328" stroke="#ffffff" stroke-width="4" paint-order="stroke">1.6</text>
+<path d="M250 322h68.1a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3H250z" fill="#257de0"/><text x="328.1" y="333.5" font-size="12" fill="#1f2328" stroke="#ffffff" stroke-width="4" paint-order="stroke">1.6 (4.1x better)</text>
 <path d="M250 338h290.3a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3H250z" fill="#8c959f"/><text x="550.3" y="349.5" font-size="12" fill="#1f2328" stroke="#ffffff" stroke-width="4" paint-order="stroke">6.6</text>
 <text x="238" y="387.5" text-anchor="end" fill="#1f2328">Titlebar/index.tsx</text>
-<path d="M250 368h59.2a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3H250z" fill="#257de0"/><text x="319.2" y="379.5" font-size="12" fill="#1f2328" stroke="#ffffff" stroke-width="4" paint-order="stroke">1.4</text>
+<path d="M250 368h59.2a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3H250z" fill="#257de0"/><text x="319.2" y="379.5" font-size="12" fill="#1f2328" stroke="#ffffff" stroke-width="4" paint-order="stroke">1.4 (4.1x better)</text>
 <path d="M250 384h250.3a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3H250z" fill="#8c959f"/><text x="510.3" y="395.5" font-size="12" fill="#1f2328" stroke="#ffffff" stroke-width="4" paint-order="stroke">5.7</text>
 </svg>
