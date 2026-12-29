@@ -1,0 +1,1000 @@
+/// The intro film of the Blood package `typescript`: a blood drop in a racing car against a tanker truck, esbuild,
+/// at night on a wet road. The race runs on the README's figures for zod's schemas.ts, and memory is the fuel.
+/// Bloodshot traces it, see `render.sh`. One unit is one metre: x runs along the road, y up, z to the right-hand lane.
+namespace bloodshot.typescript_intro
+
+// ── The numbers and the cuts ──────────────────────────────────────────────────────────────────────
+
+/// Milliseconds, and megabytes before and at the peak: this package, then esbuild.
+priv const MS: [f32; 2] = [1.0, 4.8]
+priv const MB_BEFORE: [f32; 2] = [1.3, 4.3]
+priv const MB: [f32; 2] = [2.5, 8.1]
+priv const NAMES: [str; 2] = ["blood", "esbuild"]
+
+/// The camera flies from the words on the road through the race to the closing chart without a cut.
+/// Seconds at which the race and the closing chart start.
+priv const RACE: f32 = 4.5
+priv const CLOSE: f32 = 22.9
+priv const END_BEAT: u64 = 58
+
+/// The length of the race in metres.
+priv const TRACK: f32 = 165.0
+
+priv fn unit(t: f32, start: f32, dur: f32) -> f32 { ui.clamp01((t - start) / dur) }
+priv fn soft(u: f32) -> f32 { u * u * (3.0 - 2.0 * u) }
+priv fn snap(u: f32) -> f32 { 1.0 - (1.0 - u) * (1.0 - u) * (1.0 - u) }
+priv fn mix(a: f32, b: f32, u: f32) -> f32 { a + (b - a) * u }
+priv fn p3(x: f32, y: f32, z: f32) -> bloodshot.V3 { bloodshot.v3(x, y, z) }
+priv fn noise(n: u64) -> f32 {
+    let x = std.f64.sin(n.to_f64() * 12.9898 + 4.1) * 43758.5453
+    (x - std.f64.floor(x)).to_f32()
+}
+/// The race clock in milliseconds. It runs 6,000 times slower than real time until this package is done, then speeds up
+/// within a second to 2,000 times slower for the wait.
+priv fn clock(t: f32) -> f32 {
+    let s = std.f32.max(t - RACE, 0.0)
+    if s <= 6.0 { return s / 6.0 }
+    let u = std.f32.min(s - 6.0, 1.0)
+    1.0 + u / 6.0 + (u * u * u - 0.5 * u * u * u * u) / 3.0 + 0.5 * std.f32.max(s - 7.0, 0.0)
+}
+/// When racer `i` is done, in seconds of film.
+priv fn finish(i: u64) -> f32 { if i == 0 { RACE + 6.0 } else { RACE + 13.9333 } }
+/// The share of the track that racer `i` has covered at `t`.
+priv fn covered(i: u64, t: f32) -> f32 { ui.clamp01(clock(t) / MS[i]) }
+/// Only the first and last values are measured. The level moves evenly between them.
+priv fn megabytes(i: u64, t: f32) -> f32 { mix(MB_BEFORE[i], MB[i], covered(i, t)) }
+priv fn tenths(x: f32, name: str) -> str {
+    let n = (x * 10.0 + 0.5).to_u64()
+    "${n / 10}.${n % 10} $name"
+}
+
+// ── Models ────────────────────────────────────────────────────────────────────────────────────────
+
+/// Every mesh and picture of the film.
+@derive(Copy)
+pub struct Kit {
+    priv road: bloodshot.MeshId, priv paint: bloodshot.MeshId, priv ground: bloodshot.MeshId
+    priv rail: bloodshot.MeshId, priv poles: bloodshot.MeshId, priv lamps: bloodshot.MeshId
+    priv city: bloodshot.MeshId, priv windows: bloodshot.Map3D
+    priv lines: [bloodshot.MeshId; 3], priv words: [bloodshot.Map3D; 3]
+    priv gantry: bloodshot.MeshId, priv banner: bloodshot.MeshId, priv checks: bloodshot.Map3D
+    priv shell: bloodshot.MeshId, priv chrome: bloodshot.MeshId, priv trim: bloodshot.MeshId, priv beams: bloodshot.MeshId
+    priv tyre: bloodshot.MeshId, priv rim: bloodshot.MeshId
+    priv drop: bloodshot.MeshId, priv band: bloodshot.MeshId, priv ball: bloodshot.MeshId, priv lid: bloodshot.MeshId
+    priv tank: bloodshot.MeshId, priv sign: bloodshot.MeshId, priv name: bloodshot.Map3D
+    priv cab: bloodshot.MeshId, priv steel: bloodshot.MeshId, priv frame: bloodshot.MeshId, priv glass: bloodshot.MeshId
+    priv lights: bloodshot.MeshId, priv markers: bloodshot.MeshId, priv big_tyre: bloodshot.MeshId, priv big_rim: bloodshot.MeshId
+    priv panel: bloodshot.MeshId, priv sky: bloodshot.Map3D
+}
+
+priv fn box(mut m: bloodshot.Mesh3D, x0: f32, y0: f32, z0: f32, x1: f32, y1: f32, z1: f32, round: f32) {
+    m.push_beveled_aabb(p3(x0, y0, z0), p3(x1, y1, z1), round, 3)
+}
+priv fn tube(mut m: bloodshot.Mesh3D, a: bloodshot.V3, b: bloodshot.V3, r: f32) {
+    m.push_tube(a, b, bloodshot.TubeOptions { r0: r, r1: r, segments: 20 })
+}
+/// Turns a lathe's axis from y to x.
+priv fn lying(at: bloodshot.V3) -> bloodshot.Transform3D { bloodshot.Transform3D.at(at).rotated_about(p3(0.0, 0.0, 1.0), -std.f32.PI * 0.5) }
+/// Turns a lathe's axis from y to z.
+priv fn axle(at: bloodshot.V3, turned: f32) -> bloodshot.Transform3D { bloodshot.Transform3D.at(at).pitch(std.f32.PI * 0.5).yaw(-turned) }
+priv fn prof(radius: f32, height: f32) -> bloodshot.Profile3D { bloodshot.profile3d(radius, height) }
+
+/// The car's body: a cigar of ellipses along x, open at the nose.
+priv fn car_shell() -> bloodshot.Mesh3D {
+    let rings: Vec<Vec<bloodshot.V3>> = []
+    // x, middle height, half width, half height
+    let ribs: [[f32; 4]; 13] = [
+        [-2.15, 0.60, 0.02, 0.02], [-2.05, 0.60, 0.13, 0.13], [-1.75, 0.60, 0.27, 0.25], [-1.35, 0.60, 0.39, 0.34], [-0.9, 0.59, 0.46, 0.38]
+        [-0.4, 0.57, 0.49, 0.36], [0.1, 0.56, 0.48, 0.34], [0.6, 0.55, 0.44, 0.32], [1.1, 0.54, 0.39, 0.29], [1.5, 0.53, 0.33, 0.25]
+        [1.8, 0.52, 0.27, 0.20], [1.98, 0.51, 0.23, 0.16], [2.02, 0.51, 0.20, 0.13]
+    ]
+    for r in ribs {
+        let ring: Vec<bloodshot.V3> = []
+        for k in 0..56 {
+            let a = k.to_f32() / 56.0 * std.f32.TAU
+            ring.push(p3(r[0], r[1] + r[3] * std.f32.sin(a), r[2] * std.f32.cos(a)))
+        }
+        rings.push(move ring)
+    }
+    let m = bloodshot.mesh_loft(rings, bloodshot.LoftSpec { cap: true })
+    // A headrest behind the driver.
+    m.push_mesh(bloodshot.Mesh3D.sphere(0.24, 2), bloodshot.Transform3D.at(p3(-1.12, 0.93, 0.0)).scaled(2.3, 0.85, 0.75))
+    m
+}
+
+priv fn car_chrome() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_mesh(bloodshot.mesh_torus(0.215, 0.026, 48, 12), lying(p3(2.0, 0.51, 0.0)).scaled(0.72, 1.0, 1.02))
+    for i in 0..7 { let z = (i.to_f32() - 3.0) * 0.052; tube(mut m, p3(2.0, 0.40, z), p3(2.0, 0.62, z), 0.006) }
+    for side in [-1.0f32, 1.0] {
+        // Six pipes join one long exhaust.
+        for i in 0..4 { tube(mut m, p3(1.25 - i.to_f32() * 0.2, 0.66, side * 0.34), p3(1.05 - i.to_f32() * 0.2, 0.55, side * 0.54), 0.026) }
+        tube(mut m, p3(1.1, 0.54, side * 0.55), p3(-2.25, 0.45, side * 0.55), 0.045)
+        for x in [1.2f32, -1.2] {
+            tube(mut m, p3(x + 0.22, 0.46, side * 0.2), p3(x, 0.36, side * 0.72), 0.018)
+            tube(mut m, p3(x - 0.22, 0.46, side * 0.2), p3(x, 0.36, side * 0.72), 0.018)
+            tube(mut m, p3(x, 0.62, side * 0.2), p3(x, 0.38, side * 0.72), 0.018)
+        }
+        // Headlight bowls.
+        m.push_mesh(bloodshot.Mesh3D.sphere(0.13, 2), bloodshot.Transform3D.at(p3(1.42, 0.74, side * 0.42)).scaled(0.9, 1.0, 1.0))
+        tube(mut m, p3(1.42, 0.7, side * 0.42), p3(1.3, 0.55, side * 0.25), 0.02)
+    }
+    m
+}
+
+priv fn wheel(r: f32, w: f32) -> bloodshot.Mesh3D {
+    let h = w * 0.5
+    bloodshot.Mesh3D.lathe_profile([
+        prof(r * 0.62, -h * 0.8), prof(r * 0.72, -h), prof(r * 0.93, -h * 0.94), prof(r, -h * 0.62), prof(r, -h * 0.34), prof(r * 0.975, -h * 0.3), prof(r * 0.975, -h * 0.2)
+        prof(r, -h * 0.16), prof(r, h * 0.16), prof(r * 0.975, h * 0.2), prof(r * 0.975, h * 0.3), prof(r, h * 0.34), prof(r, h * 0.62), prof(r * 0.93, h * 0.94), prof(r * 0.72, h), prof(r * 0.62, h * 0.8), prof(r * 0.62, -h * 0.8)
+    ], bloodshot.LatheOptions { segments: 72u32, crease_deg: 30.0 })
+}
+/// A wheel with `count` spokes on each side, axis y.
+priv fn spokes(r: f32, w: f32, count: u64, thick: f32) -> bloodshot.Mesh3D {
+    let h = w * 0.5
+    let m = bloodshot.Mesh3D.ring(r * 0.56, r * 0.66, w * 0.84, 0.008, 64)
+    m.push_mesh(bloodshot.Mesh3D.cylinder(r * 0.13, w * 1.1, 24, true), bloodshot.Transform3D {})
+    for i in 0..count {
+        let a = i.to_f32() / count.to_f32() * std.f32.TAU
+        let b = a + 0.35
+        for side in [-1.0f32, 1.0] {
+            tube(mut m, p3(r * 0.1 * std.f32.cos(b), side * h * 0.95, r * 0.1 * std.f32.sin(b)), p3(r * 0.58 * std.f32.cos(a), side * h * 0.35, r * 0.58 * std.f32.sin(a)), thick)
+        }
+    }
+    m
+}
+
+priv fn drop_body() -> bloodshot.Mesh3D {
+    bloodshot.Mesh3D.lathe([
+        prof(0.0, 0.0), prof(0.12, 0.004), prof(0.22, 0.03), prof(0.30, 0.09), prof(0.345, 0.18), prof(0.355, 0.27), prof(0.33, 0.37), prof(0.27, 0.47)
+        prof(0.19, 0.57), prof(0.125, 0.67), prof(0.08, 0.77), prof(0.049, 0.86), prof(0.026, 0.94), prof(0.012, 0.985), prof(0.0, 1.0)
+    ], 96)
+}
+/// Half a ball that closes over an eye.
+priv fn eyelid(r: f32) -> bloodshot.Mesh3D {
+    let path: Vec<bloodshot.Profile3D> = []
+    for i in 0..17 { let a = i.to_f32() / 16.0 * std.f32.PI * 0.5; path.push(prof(r * std.f32.cos(a), r * std.f32.sin(a))) }
+    bloodshot.Mesh3D.lathe(path, 48).solidified(0.008, 1.0)
+}
+
+priv fn tank() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_mesh(bloodshot.Mesh3D.lathe_profile([
+        prof(0.0, -10.75), prof(0.5, -10.70), prof(0.9, -10.56), prof(1.1, -10.35), prof(1.15, -10.2)
+        prof(1.15, -3.95), prof(1.1, -3.8), prof(0.9, -3.6), prof(0.5, -3.46), prof(0.0, -3.42)
+    ], bloodshot.LatheOptions { segments: 128u32, crease_deg: 40.0 }), lying(p3(0.0, 2.25, 0.0)))
+    for x in [-10.15f32, -4.0] { m.push_mesh(bloodshot.mesh_torus(1.155, 0.03, 96, 10), lying(p3(x, 2.25, 0.0))) }
+    box(mut m, -9.6, 3.36, -0.28, -4.6, 3.44, 0.28, 0.02)
+    for x in [-8.8f32, -7.0, -5.3] { m.push_mesh(bloodshot.Mesh3D.cylinder(0.27, 0.2, 40, true), bloodshot.Transform3D.at(p3(x, 3.5, 0.0))) }
+    m
+}
+priv fn on_tank(x: f32, a: f32, side: f32) -> bloodshot.V3 { p3(x, 2.25 + 1.158 * std.f32.sin(a), side * 1.158 * std.f32.cos(a)) }
+/// The plates with the name: a curved one on each side, just outside the tank, and one at the back.
+priv fn tank_sign() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    for side in [1.0f32, -1.0] {
+        for k in 0..16 {
+            let (a0, a1) = (mix(-1.04, 1.04, k.to_f32() / 16.0), mix(-1.04, 1.04, (k + 1).to_f32() / 16.0))
+            let (l, r): (f32, f32) = if side > 0.0 { (-9.9, -4.25) } else { (-4.25, -9.9) }
+            m.push_quad([on_tank(l, a0, side), on_tank(r, a0, side), on_tank(r, a1, side), on_tank(l, a1, side)], bloodshot.UV3D { u: 0.0, v: k.to_f32() / 16.0 }, bloodshot.UV3D { u: 1.0, v: (k + 1).to_f32() / 16.0 })
+        }
+    }
+    // The same on the back.
+    m.push_quad([p3(-10.8, 1.85, -0.94), p3(-10.8, 1.85, 0.94), p3(-10.8, 2.65, 0.94), p3(-10.8, 2.65, -0.94)], bloodshot.UV3D { u: 0.0, v: 0.0 }, bloodshot.UV3D { u: 1.0, v: 1.0 })
+    m
+}
+priv fn truck_cab() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    box(mut m, -1.75, 0.85, -0.72, -0.12, 1.86, 0.72, 0.11)
+    box(mut m, -3.25, 0.75, -1.12, -1.6, 2.35, 1.12, 0.09)
+    box(mut m, -3.25, 2.2, -1.1, -1.95, 3.05, 1.1, 0.16)
+    for side in [-1.0f32, 1.0] {
+        // Front wings over the wheels, a step and the pillars of the windscreen.
+        for k in 0..9 {
+            let a = 0.15 + k.to_f32() / 9.0 * (std.f32.PI - 0.3)
+            let b = 0.15 + (k + 1).to_f32() / 9.0 * (std.f32.PI - 0.3)
+            m.push_strut(p3(-0.95 + 0.68 * std.f32.cos(a), 0.52 + 0.68 * std.f32.sin(a), side * 0.96), p3(-0.95 + 0.68 * std.f32.cos(b), 0.52 + 0.68 * std.f32.sin(b), side * 0.96), 0.24, 0.035)
+        }
+        box(mut m, -3.2, 0.5, side * 0.98 - 0.16, -1.9, 0.62, side * 0.98 + 0.16, 0.03)
+        m.push_strut(p3(-1.62, 2.3, side * 1.02), p3(-2.0, 2.98, side * 0.98), 0.05, 0.05)
+    }
+    m.push_strut(p3(-1.62, 2.3, 0.0), p3(-2.0, 2.98, 0.0), 0.03, 0.03)
+    m
+}
+priv fn truck_steel() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    box(mut m, -0.2, 0.42, -1.18, 0.06, 0.78, 1.18, 0.05)
+    box(mut m, -0.16, 0.86, -0.62, -0.06, 1.8, 0.62, 0.04)
+    for i in 0..15 { let z = (i.to_f32() - 7.0) * 0.078; tube(mut m, p3(-0.05, 0.92, z), p3(-0.05, 1.74, z), 0.017) }
+    for side in [-1.0f32, 1.0] {
+        tube(mut m, p3(-3.42, 0.9, side * 0.98), p3(-3.42, 4.05, side * 0.98), 0.085)
+        tube(mut m, p3(-3.42, 1.5, side * 0.98), p3(-3.42, 2.9, side * 0.98), 0.13)
+        m.push_mesh(bloodshot.Mesh3D.cylinder(0.33, 1.35, 48, true), lying(p3(-2.55, 0.72, side * 0.86)))
+        m.push_mesh(bloodshot.mesh_torus(0.145, 0.025, 40, 10), lying(p3(-0.09, 1.08, side * 0.86)))
+        box(mut m, -1.72, 1.95, side * 1.36 - 0.03, -1.62, 2.55, side * 1.36 + 0.12, 0.02)
+        tube(mut m, p3(-1.7, 2.5, side * 1.1), p3(-1.68, 2.5, side * 1.38), 0.015)
+        tube(mut m, p3(-2.7, 3.12, side * 0.4), p3(-2.0, 3.12, side * 0.4), 0.05)
+    }
+    m
+}
+priv fn truck_frame() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    for side in [-1.0f32, 1.0] {
+        box(mut m, -10.6, 0.72, side * 0.45 - 0.07, -0.2, 0.98, side * 0.45 + 0.07, 0.01)
+        for x in [-8.6f32, -5.6] { box(mut m, x - 0.1, 0.9, side * 0.6 - 0.1, x + 0.1, 1.5, side * 0.6 + 0.1, 0.01) }
+    }
+    box(mut m, -10.7, 0.5, -1.1, -10.6, 0.7, 1.1, 0.01)
+    m
+}
+
+priv fn colour(r: u8, g: u8, b: u8) -> bloodshot.Rgba2D {
+    let c = bloodshot.V3.srgb(r, g, b)
+    bloodshot.Rgba2D { r: c.x, g: c.y, b: c.z }
+}
+
+priv fn word(mut c: bloodshot.Color2D, text: str, x: f32, y: f32, size: f32, ink: bloodshot.Rgba2D) needs { bloodshot.TextHost } fails { bloodshot.Error } {
+    let w = bloodshot.TypeStyle.new(size, ui.FACE_BOLD, ui.Color.srgb(255u8, 255u8, 255u8, 1.0)).width(text)
+    c.draw_text(text, bloodshot.TextRasterOptions { size_px: size, face: ui.FACE_BOLD, x_px: x - w * 0.5, y_px: y - size * 0.62, color: ink })?
+}
+
+/// The file, painted on the road before the start: its name, its size and its length.
+priv const TRACK_WORDS: [str; 3] = ["schemas.ts", "134 KB", "4,317 lines"]
+priv fn road_line(i: u64) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let x = -44.2 + 8.6 * i.to_f32()
+    m.push_quad([p3(x, 0.006, -4.8), p3(x, 0.006, 4.8), p3(x + 5.6, 0.006, 4.8), p3(x + 5.6, 0.006, -4.8)], bloodshot.UV3D { u: 0.0, v: 0.0 }, bloodshot.UV3D { u: 1.0, v: 1.0 })
+    m
+}
+priv fn road_words(i: u64) -> bloodshot.Color2D needs { bloodshot.TextHost } fails { bloodshot.Error } {
+    let c = bloodshot.Color2D.fill(1536u32, 384u32, bloodshot.Rgba2D {})
+    word(mut c, TRACK_WORDS[i], 768.0, 200.0, 262.0, bloodshot.Rgba2D { r: 1.0, g: 1.0, b: 1.0 })?
+    c
+}
+
+priv fn build_kit(mut g: bloodshot.Geometry3D) -> Kit needs { bloodshot.TextHost } fails { bloodshot.Error } {
+    let road = bloodshot.Mesh3D {}
+    road.push_box_world_uv(p3(-120.0, -0.4, -5.6), p3(440.0, 0.0, 5.6), 0.25)
+    let paint = bloodshot.Mesh3D {}
+    for i in 0..72 { let x = -118.0 + i.to_f32() * 7.8; if x > -48.0 && x < -18.0 { continue }; paint.push_box(p3(x, 0.0, -0.07), p3(x + 3.2, 0.004, 0.07), 1.0) }
+    for z in [-5.0f32, 5.0] { paint.push_box(p3(-120.0, 0.0, z - 0.07), p3(440.0, 0.004, z + 0.07), 1.0) }
+    for i in 0..20 { for k in 0..2 { if (i + k) % 2 == 0 {
+        let z = -5.0 + i.to_f32() * 0.5
+        for x in [-0.1f32, TRACK] { paint.push_box(p3(x + k.to_f32() * 0.5, 0.0, z), p3(x + 0.5 + k.to_f32() * 0.5, 0.004, z + 0.5), 1.0) }
+    } } }
+    let ground = bloodshot.Mesh3D {}
+    ground.push_box(p3(-400.0, -0.9, -400.0), p3(1000.0, -0.12, 200.0), 0.2)
+    let rail = bloodshot.Mesh3D {}
+    let poles = bloodshot.Mesh3D {}
+    let lamps = bloodshot.Mesh3D {}
+    for z in [-6.3f32, 6.3] {
+        for y in [0.56f32, 0.72] { box(mut rail, -120.0, y - 0.06, z - 0.04, 440.0, y + 0.06, z + 0.04, 0.025) }
+        for i in 0..140 { let x = -120.0 + i.to_f32() * 4.0; box(mut rail, x, -0.1, z - 0.05, x + 0.1, 0.78, z + 0.05, 0.01) }
+    }
+    for i in 0..23 {
+        let x = lamp_x(i)
+        tube(mut poles, p3(x, -0.2, -7.4), p3(x, 8.0, -7.4), 0.09)
+        tube(mut poles, p3(x, 8.0, -7.4), p3(x, 8.3, -4.6), 0.05)
+        box(mut poles, x - 0.16, 8.24, -4.9, x + 0.16, 8.36, -4.0, 0.03)
+        lamps.push_box(p3(x - 0.13, 8.2, -4.85), p3(x + 0.13, 8.235, -4.05), 1.0)
+    }
+    let city = bloodshot.Mesh3D {}
+    for i in 0..130 {
+        let x = -260.0 + i.to_f32() * 8.4 + 4.0 * noise(i + 9)
+        let z = -70.0 - 110.0 * noise(i + 40)
+        let (w, h) = (10.0 + 12.0 * noise(i + 70), 12.0 + 62.0 * noise(i + 130) * noise(i + 170))
+        city.push_box(p3(x, 0.0, z - 12.0), p3(x + w, h, z), 1.0 / 34.0)
+    }
+    // Buildings at the end of the road, for the views along it.
+    for i in 0..40 {
+        let z = -90.0 + i.to_f32() * 5.0
+        let h = 14.0 + 58.0 * noise(i + 700) * noise(i + 740)
+        let far = 40.0 * noise(i + 770)
+        city.push_box(p3(500.0 + far, 0.0, z), p3(515.0 + far, h, z + 7.0), 1.0 / 34.0)
+        city.push_box(p3(-215.0 - far, 0.0, z), p3(-200.0 - far, h * 0.8, z + 7.0), 1.0 / 34.0)
+    }
+    let windows = bloodshot.Color2D.fill(256u32, 256u32, bloodshot.Rgba2D {})
+    for i in 0..16 { for k in 0..16 {
+        let n = noise(i * 31 + k * 7 + 1200)
+        if n > 0.62 {
+            let warm = noise(i * 13 + k * 5 + 1500)
+            let ink = if warm > 0.3 { bloodshot.Rgba2D { r: 1.0, g: 0.55, b: 0.2 } } else { bloodshot.Rgba2D { r: 0.55, g: 0.75, b: 1.0 } }
+            let power = 0.25 + 0.75 * noise(i * 3 + k * 17 + 1700)
+            for x in 0..8 { for y in 0..7 { windows.set((i * 16 + 4 + x).to_u32(), (k * 16 + 5 + y).to_u32(), bloodshot.Rgba2D { r: ink.r * power, g: ink.g * power, b: ink.b * power }) } }
+        }
+    } }
+    let gantry = bloodshot.Mesh3D {}
+    for z in [-6.9f32, 6.9] { for dx in [0.0f32, 0.7] {
+        tube(mut gantry, p3(TRACK + dx, -0.2, z), p3(TRACK + dx, 6.1, z), 0.07)
+        for i in 0..8 { tube(mut gantry, p3(TRACK + dx, i.to_f32() * 0.74, z), p3(TRACK + 0.7 - dx, (i + 1).to_f32() * 0.74, z), 0.025) }
+    } }
+    for y in [4.4f32, 5.95] { for dx in [0.0f32, 0.7] { tube(mut gantry, p3(TRACK + dx, y, -6.9), p3(TRACK + dx, y, 6.9), 0.06) } }
+    let banner = bloodshot.Mesh3D {}
+    banner.push_quad([p3(TRACK + 0.79, 4.42, 6.6), p3(TRACK + 0.79, 4.42, -6.6), p3(TRACK + 0.79, 5.92, -6.6), p3(TRACK + 0.79, 5.92, 6.6)], bloodshot.UV3D { u: 0.0, v: 0.0 }, bloodshot.UV3D { u: 1.0, v: 1.0 })
+    banner.push_quad([p3(TRACK - 0.09, 4.42, -6.6), p3(TRACK - 0.09, 4.42, 6.6), p3(TRACK - 0.09, 5.92, 6.6), p3(TRACK - 0.09, 5.92, -6.6)], bloodshot.UV3D { u: 0.0, v: 0.0 }, bloodshot.UV3D { u: 1.0, v: 1.0 })
+    let checks = bloodshot.Color2D.fill(1056u32, 120u32, colour(245u8, 242u8, 230u8))
+    for i in 0..36 { for k in 0..4 { if (i + k) % 2 == 0 { for x in 0..30 { for y in 0..30 {
+        let px = i * 30 + x
+        if px < 1056 && (px < 300 || px >= 756) { checks.set(px.to_u32(), (k * 30 + y).to_u32(), colour(8u8, 8u8, 10u8)) }
+    } } } } }
+    word(mut checks, "FINISH", 528.0, 62.0, 104.0, colour(12u8, 12u8, 14u8))?
+
+    let trim = bloodshot.Mesh3D {}
+    // The cockpit's leather edge, a dark radiator and the seat back.
+    trim.push_mesh(bloodshot.mesh_torus(0.36, 0.035, 64, 12), bloodshot.Transform3D.at(p3(-0.42, 0.90, 0.0)).scaled(1.12, 0.9, 1.0))
+    trim.push_mesh(bloodshot.Mesh3D.cylinder(0.2, 0.02, 40, true), lying(p3(1.985, 0.51, 0.0)).scaled(0.7, 1.0, 1.0))
+    trim.push_mesh(bloodshot.Mesh3D.cylinder(0.37, 0.03, 48, true), bloodshot.Transform3D.at(p3(-0.42, 0.885, 0.0)).scaled(1.12, 1.0, 1.0))
+    let beams = bloodshot.Mesh3D {}
+    for side in [-1.0f32, 1.0] { beams.push_mesh(bloodshot.Mesh3D.sphere(0.112, 2), bloodshot.Transform3D.at(p3(1.475, 0.74, side * 0.42)).scaled(0.62, 1.0, 1.0)) }
+    let band = bloodshot.mesh_torus(0.322, 0.024, 72, 10)
+    for i in 0..2 { band.push_mesh(bloodshot.mesh_torus(0.135, 0.022, 48, 12), lying(p3(0.30, 0.0, (i.to_f32() - 0.5) * 0.27))) }
+    let name = bloodshot.Color2D.fill(1200u32, 512u32, colour(236u8, 172u8, 8u8))
+    word(mut name, "esbuild", 600.0, 262.0, 300.0, colour(14u8, 12u8, 10u8))?
+    let glass = bloodshot.Mesh3D {}
+    glass.push_quad([p3(-1.63, 2.3, 1.02), p3(-1.63, 2.3, -1.02), p3(-1.99, 2.96, -0.98), p3(-1.99, 2.96, 0.98)], bloodshot.UV3D { u: 0.0, v: 0.0 }, bloodshot.UV3D { u: 1.0, v: 1.0 })
+    for side in [-1.0f32, 1.0] { box(mut glass, -2.9, 2.3, side * 1.105 - 0.012, -2.05, 2.86, side * 1.105 + 0.012, 0.01) }
+    let lights = bloodshot.Mesh3D {}
+    let markers = bloodshot.Mesh3D {}
+    for side in [-1.0f32, 1.0] { lights.push_mesh(bloodshot.Mesh3D.sphere(0.13, 2), lying(p3(-0.1, 1.08, side * 0.86)).scaled(1.0, 0.45, 1.0)) }
+    for i in 0..5 { box(mut markers, -2.02, 3.02, (i.to_f32() - 2.0) * 0.42 - 0.07, -1.92, 3.09, (i.to_f32() - 2.0) * 0.42 + 0.07, 0.01) }
+    for i in 0..8 { for side in [-1.0f32, 1.0] { box(mut markers, -10.0 + i.to_f32() * 0.85, 1.04, side * 1.0 - 0.02, -9.92 + i.to_f32() * 0.85, 1.09, side * 1.0 + 0.02, 0.005) } }
+
+    let sky = bloodshot.bake_physical_sky(512u32, 256u32, bloodshot.PhysicalSkyOptions {
+        clouds: bloodshot.CloudLayerOptions { coverage: 0.55, density: 1.2, seed: 5u32 }, ..bloodshot.PhysicalSkyOptions.blue_hour()
+    })
+    Kit {
+        road: g.add(move road), paint: g.add(move paint), ground: g.add(move ground), rail: g.add(move rail), poles: g.add(move poles), lamps: g.add(move lamps)
+        city: g.add(move city), windows: windows.upload_srgb(mut g)?
+        lines: [g.add(road_line(0)), g.add(road_line(1)), g.add(road_line(2))]
+        words: [road_words(0)?.upload_srgb(mut g)?, road_words(1)?.upload_srgb(mut g)?, road_words(2)?.upload_srgb(mut g)?], gantry: g.add(move gantry), banner: g.add(move banner), checks: checks.upload_srgb(mut g)?
+        shell: g.add(car_shell()), chrome: g.add(car_chrome()), trim: g.add(move trim), beams: g.add(move beams)
+        tyre: g.add(wheel(0.36, 0.21)), rim: g.add(spokes(0.36, 0.2, 24, 0.004))
+        drop: g.add(drop_body()), band: g.add(move band), ball: g.add(bloodshot.Mesh3D.sphere(1.0, 3)), lid: g.add(eyelid(1.06))
+        tank: g.add(tank()), sign: g.add(tank_sign()), name: name.upload_srgb(mut g)?
+        cab: g.add(truck_cab()), steel: g.add(truck_steel()), frame: g.add(truck_frame()), glass: g.add(move glass)
+        lights: g.add(move lights), markers: g.add(move markers), big_tyre: g.add(wheel(0.52, 0.56)), big_rim: g.add(spokes(0.52, 0.5, 10, 0.03))
+        panel: g.add(bloodshot.Mesh3D.panel()), sky: sky.upload_env_hdr(mut g)?
+    }
+}
+priv fn lamp_x(i: u64) -> f32 { -108.0 + i.to_f32() * 23.0 }
+
+// ── Finishes ──────────────────────────────────────────────────────────────────────────────────────
+
+priv fn lacquer(c: bloodshot.V3) -> bloodshot.Material3D {
+    bloodshot.Material3D { albedo: c, roughness: 0.38, metallic: 0.25, clearcoat: 1.0, coat_roughness: 0.04 }
+}
+priv fn chrome() -> bloodshot.Material3D { bloodshot.Material3D { albedo: p3(0.78, 0.78, 0.8), metallic: 1.0, roughness: 0.09 } }
+priv fn rubber() -> bloodshot.Material3D { bloodshot.Material3D { albedo: p3(0.018, 0.018, 0.02), roughness: 0.62 } }
+priv fn glow(c: bloodshot.V3, power: f32) -> bloodshot.Material3D { bloodshot.Material3D { emission: c.mul(power) } }
+
+// ── Where everything is at a time ─────────────────────────────────────────────────────────────────
+
+/// What moves at a time. `spent` is the time since the car crossed the line, `shrug` goes from 0 to 1 and back.
+@derive(Copy)
+priv struct World {
+    eye: bloodshot.V3
+    aim: bloodshot.V3
+    focal: f32
+    stop: f32
+    focus: bloodshot.V3
+    car: bloodshot.V3
+    lift: f32
+    truck: f32
+    truck_z: f32 = 1.9
+    turn: f32 = 0.0
+    truck_turn: f32 = 0.0
+    look: f32
+    lids: f32
+    spent: f32
+    shrug: f32 = 0.0
+}
+
+/// The car's lane at the end. The two start in the other lanes, as seen from behind, and change lanes on
+/// the way, so that the car is on the right from behind, from above and from the front.
+priv const LANE: f32 = -1.9
+priv fn car_lane(t: f32) -> f32 { mix(-LANE, LANE, soft(unit(t, RACE + 1.0, 1.3))) }
+priv fn truck_lane(t: f32) -> f32 { mix(LANE, -LANE, soft(unit(t, RACE + 2.5, 5.0))) }
+
+/// Where the camera is from the words on the road to the closing chart: seconds since the start of the race, then
+/// the eye and the point it looks at, with x from the car, and the focal length.
+priv const FLIGHT: [[f32; 8]; 28] = [
+    [-4.5, -51.6, 7.0, 0.0, -40.1, 0.0, 0.0, 0.036]
+    [-3.4, -50.2, 7.0, 0.0, -38.7, 0.0, 0.0, 0.036]
+    [-2.4, -39.9, 6.5, 0.0, -28.9, 0.0, 0.0, 0.036]
+    [-1.4, -29.0, 5.4, 0.8, -17.0, 0.3, 0.2, 0.032]
+    [-0.4, -12.9, 2.4, 3.1, 2.1, 1.2, 0.2, 0.028]
+    [0.0, -12.4, 2.4, 3.2, 2.1, 1.2, 0.2, 0.028]
+    [0.35, -11.0, 3.2, 7.0, -4.2, 1.2, -0.5, 0.024]
+    [0.75, -4.0, 7.0, 14.0, -6.0, 0.6, -0.5, 0.025]
+    [1.25, 8.0, 14.0, 19.0, -9.3, 0.0, -0.5, 0.029]
+    [1.9, 10.0, 21.0, 29.0, -13.6, 0.0, -1.0, 0.028]
+    [2.6, 10.0, 25.0, 36.0, -18.0, 0.0, -1.0, 0.027]
+    [3.7, 7.5, 1.0, -0.3, -4.0, 1.1, -1.6, 0.030]
+    [4.6, 3.8, 1.35, -0.3, -0.6, 1.2, -1.6, 0.034]
+    [5.3, 12.0, 6.0, 9.0, -4.0, 1.2, -1.4, 0.027]
+    [6.1, 10.0, 12.0, 15.0, -7.5, 1.0, -1.2, 0.028]
+    [7.4, 6.9, 1.15, 0.5, -6.0, 2.1, -1.6, 0.027]
+    [8.6, 6.7, 1.15, 0.5, -6.0, 2.1, -1.6, 0.027]
+    [9.9, 1.85, 1.45, -0.6, -0.38, 1.22, -2.6, 0.050]
+    [11.1, 1.75, 1.45, -0.7, -0.38, 1.22, -2.6, 0.050]
+    [12.3, 6.9, 1.2, 0.5, -6.0, 2.1, -1.6, 0.027]
+    [12.7, 6.7, 1.25, 0.9, -6.0, 2.0, -1.5, 0.027]
+    [13.9, 4.8, 1.9, 8.6, -3.5, 1.5, -1.0, 0.027]
+    [14.5, 3.0, 1.9, 8.8, -0.6, 1.6, -2.0, 0.030]
+    [15.7, 2.8, 1.85, 8.6, -0.4, 1.4, -2.4, 0.032]
+    [16.8, 2.5, 1.42, -0.7, -0.35, 1.2, -2.6, 0.044]
+    [18.1, 2.4, 1.42, -0.7, -0.35, 1.2, -2.6, 0.045]
+    [19.3, 7.2, 1.3, -0.9, -0.4, 0.7, 0.0, 0.035]
+    [24.5, 7.0, 1.3, -0.9, -0.4, 0.7, 0.0, 0.035]
+]
+/// The slope of column `c` at key `i`. It never lets the curve swing past a key.
+priv fn slope(i: u64, c: u64) -> f32 {
+    if i == 0 || i + 1 == FLIGHT.len() { return 0.0 }
+    let before = (FLIGHT[i][c] - FLIGHT[i - 1][c]) / (FLIGHT[i][0] - FLIGHT[i - 1][0])
+    let after = (FLIGHT[i + 1][c] - FLIGHT[i][c]) / (FLIGHT[i + 1][0] - FLIGHT[i][0])
+    if before * after <= 0.0 { return 0.0 }
+    2.0 * before * after / (before + after)
+}
+priv fn flight(c: u64, t: f32) -> f32 {
+    let k: u64 = 0
+    for i in 0..FLIGHT.len() - 1 { if t >= FLIGHT[i][0] { k = i } }
+    let span = FLIGHT[k + 1][0] - FLIGHT[k][0]
+    let u = unit(t, FLIGHT[k][0], span)
+    let (u2, u3) = (u * u, u * u * u)
+    (2.0 * u3 - 3.0 * u2 + 1.0) * FLIGHT[k][c] + (u3 - 2.0 * u2 + u) * span * slope(k, c) + (3.0 * u2 - 2.0 * u3) * FLIGHT[k + 1][c] + (u3 - u2) * span * slope(k + 1, c)
+}
+/// The way on after the line, `far` metres long, for something that comes with `speed` and brakes evenly.
+priv fn braking(past: f32, far: f32, speed: f32) -> f32 {
+    let u = unit(past, 0.0, 2.0 * far / speed)
+    far * (2.0 * u - u * u)
+}
+/// The tanker's way after the line: it slows down to 9 m/s and drives on.
+priv fn passing(past: f32) -> f32 { 9.0 * past + (TRUCK_SPEED - 9.0) * 0.5 * (1.0 - std.f32.exp(-2.0 * past)) }
+priv const CAR_SPEED: f32 = 27.5
+priv const TRUCK_SPEED: f32 = 17.1875
+/// How far something points to the side when it goes from lane `z0` to `z1` while it covers the way from `x0` to `x1`.
+priv fn heading(z0: f32, z1: f32, x0: f32, x1: f32) -> f32 { (z1 - z0) / std.f32.max(x1 - x0, 0.05) }
+
+priv fn world(t: f32) -> World {
+    let s = t - RACE
+    let past = std.f32.max(t - finish(0), 0.0)
+    let car = p3(TRACK * covered(0, t) - 2.1 + braking(past, 9.1, CAR_SPEED), 0.0, car_lane(t) - 0.7 * soft(unit(past, 0.0, 0.52)))
+    let focal = flight(7, s)
+    let shrug = soft(unit(s, 16.5, 0.28)) * (1.0 - soft(unit(s, 18.0, 0.4)))
+    // The driver looks back for the tanker, follows it past and turns to the camera.
+    let look = 0.38 * (soft(unit(s, 3.7, 0.4)) - soft(unit(s, 5.0, 0.3))) + 0.5 * soft(unit(s, 6.7, 0.5)) + 0.28 * soft(unit(s, 9.4, 0.5)) + 1.6 * soft(unit(s, 12.0, 0.4)) - 1.8 * soft(unit(t, finish(1) + 0.3, 1.1))
+    let aim = p3(car.x + flight(4, s), flight(5, s), flight(6, s))
+    let driver = car.add(p3(-0.15, 1.2, 0.2))
+    World {
+        eye: p3(car.x + flight(1, s), flight(2, s), flight(3, s)), aim, focus: aim.add(driver.sub(aim).mul(soft(unit(s, -1.6, 1.2))))
+        focal, stop: mix(4.0, 2.0, unit(focal, 0.040, 0.010)), car, lift: 0.0, truck: TRACK * covered(1, t) + passing(std.f32.max(t - finish(1), 0.0))
+        look, lids: mix(mix(0.42, 0.62, soft(unit(s, 10.3, 0.3))), 0.36, shrug), spent: past, shrug
+        truck_z: truck_lane(t), turn: heading(car_lane(t - 0.01), car_lane(t + 0.01), TRACK * covered(0, t - 0.01), TRACK * covered(0, t + 0.01))
+        truck_turn: heading(truck_lane(t - 0.01), truck_lane(t + 0.01), TRACK * covered(1, t - 0.01), TRACK * covered(1, t + 0.01))
+    }
+}
+
+priv fn lens(w: World) -> bloodshot.Camera3D {
+    let ahead = w.aim.sub(w.eye).unit()
+    bloodshot.Camera3D.photograph(w.eye, w.aim, std.f32.max(w.focus.sub(w.eye).dot(ahead), 0.3), 0.024, w.focal, w.stop)
+}
+
+// ── Putting it before the camera ──────────────────────────────────────────────────────────────────
+
+priv fn car_pose(w: World) -> bloodshot.Transform3D { bloodshot.Transform3D.at(w.car).yaw(-w.turn).rotated_about(p3(0.0, 0.0, 1.0), w.lift) }
+priv fn seat_pose(w: World) -> bloodshot.Transform3D { car_pose(w).compose(bloodshot.Transform3D.at(p3(-0.42, 0.83 + 0.03 * w.shrug, 0.0)).yaw(-w.look).rotated_about(p3(1.0, 0.0, 0.0), 0.13 * w.shrug)) }
+
+/// A round limb from `a` to `b`, as a row of balls so close that they look like one piece.
+priv fn limb(mut c: bloodshot.SphereCloud3D, a: bloodshot.V3, b: bloodshot.V3, r0: f32, r1: f32) {
+    for i in 0..33 {
+        let u = i.to_f32() / 32.0
+        c.push_droplet(bloodshot.Droplet { pos: a.add(b.sub(a).mul(u)), radius: mix(r0, r1, u) })
+    }
+}
+/// The driver's arms. They come out of the drop for the shrug, with the palms up.
+priv fn place_arms(k: Kit, mut s: bloodshot.Scene3D, w: World) {
+    let g = w.shrug
+    if g <= 0.01 { return }
+    let sleeves = bloodshot.SphereCloud3D {}
+    let gloves = bloodshot.SphereCloud3D {}
+    for side in [-1.0f32, 1.0] {
+        let shoulder = p3(0.10, 0.27, side * 0.26)
+        let elbow = shoulder.add(p3(0.08, -0.05, side * 0.25).mul(g))
+        let hand = shoulder.add(p3(0.18, 0.17, side * 0.37).mul(g))
+        limb(mut sleeves, shoulder, elbow, 0.06, 0.05)
+        limb(mut sleeves, elbow, hand, 0.05, 0.042)
+        // The cuff, the palm, three fingers and a thumb.
+        limb(mut gloves, elbow.add(hand.sub(elbow).mul(0.78)), hand, 0.056 * g, 0.052 * g)
+        for n in 0..3 {
+            let z = n.to_f32() - 1.0
+            let root = hand.add(p3(0.05 * z, 0.03, side * 0.04).mul(g))
+            let knuckle = root.add(p3(0.03 * z, 0.015, side * 0.085).mul(g))
+            limb(mut gloves, hand, root, 0.05 * g, 0.04 * g)
+            limb(mut gloves, root, knuckle, 0.036 * g, 0.031 * g)
+            limb(mut gloves, knuckle, knuckle.add(p3(0.012 * z, 0.045, side * 0.05).mul(g)), 0.031 * g, 0.025 * g)
+        }
+        limb(mut gloves, hand, hand.add(p3(0.10, 0.085, side * -0.005).mul(g)), 0.04 * g, 0.027 * g)
+    }
+    let at = seat_pose(w)
+    s.sphere_cloud(sleeves, at, bloodshot.Material3D { albedo: p3(0.5, 0.006, 0.014), roughness: 0.3, clearcoat: 1.0, coat_roughness: 0.07 })
+    s.sphere_cloud(gloves, at, bloodshot.Material3D { albedo: p3(0.74, 0.70, 0.62), roughness: 0.55 })
+}
+
+priv fn place_car(k: Kit, mut s: bloodshot.Scene3D, a: World, b: World, lit: f32) {
+    let (pa, pb) = (car_pose(a), car_pose(b))
+    s.moving_instance(k.shell, pa, pb, lacquer(p3(0.42, 0.004, 0.012)))
+    s.moving_instance(k.chrome, pa, pb, chrome())
+    s.moving_instance(k.trim, pa, pb, bloodshot.Material3D { albedo: p3(0.02, 0.014, 0.012), roughness: 0.5 })
+    s.moving_instance(k.beams, pa, pb, glow(p3(1.0, 0.86, 0.62), 0.4 + 24.0 * lit))
+    for x in [1.2f32, -1.2] { for z in [-0.78f32, 0.78] {
+        let wa = pa.compose(axle(p3(x, 0.36, z), a.car.x / 0.36))
+        let wb = pb.compose(axle(p3(x, 0.36, z), a.car.x / 0.36 + std.f32.min((b.car.x - a.car.x) / 0.36, 1.2)))
+        s.moving_instance_trs(k.tyre, wa, wb, rubber())
+        s.moving_instance_trs(k.rim, wa, wb, chrome())
+    } }
+    // The driver: a wet red drop with goggles. `look` turns it to its right, to the camera.
+    let (da, db) = (seat_pose(a), seat_pose(b))
+    s.moving_instance(k.drop, da, db, bloodshot.Material3D { albedo: p3(0.5, 0.006, 0.014), roughness: 0.3, clearcoat: 1.0, coat_roughness: 0.07, subsurface: 0.004 })
+    let brow = bloodshot.Transform3D.at(p3(0.0, 0.42, 0.0))
+    s.moving_instance(k.band, da.compose(brow), db.compose(brow), bloodshot.Material3D { albedo: p3(0.015, 0.013, 0.013), roughness: 0.42 })
+    for side in [-1.0f32, 1.0] {
+        let eye = bloodshot.Transform3D.at(p3(0.285, 0.42, side * 0.135))
+        let ball = eye.scaled(0.122, 0.122, 0.122)
+        s.moving_instance(k.ball, da.compose(ball), db.compose(ball), bloodshot.Material3D { albedo: p3(0.82, 0.8, 0.76), roughness: 0.25, clearcoat: 1.0, coat_roughness: 0.02 })
+        let pupil = eye.compose(bloodshot.Transform3D.at(p3(0.092, -0.005, -side * 0.012)).scaled(0.036, 0.056, 0.056))
+        s.moving_instance(k.ball, da.compose(pupil), db.compose(pupil), bloodshot.Material3D { albedo: p3(0.006, 0.005, 0.005), roughness: 0.1, clearcoat: 1.0, coat_roughness: 0.02 })
+        // The lid tips forward to close, and leans in for a scowl.
+        let lid = eye.rotated_about(p3(1.0, 0.0, 0.0), side * 0.22).rotated_about(p3(0.0, 0.0, 1.0), 1.0 - 1.25 * a.lids).scaled(0.122, 0.122, 0.122)
+        s.moving_instance(k.lid, da.compose(lid), db.compose(lid), bloodshot.Material3D { albedo: p3(0.32, 0.004, 0.01), roughness: 0.34, clearcoat: 0.8, coat_roughness: 0.1 })
+    }
+}
+
+priv fn truck_pose(w: World, t: f32, moving: f32) -> bloodshot.Transform3D { bloodshot.Transform3D.at(p3(w.truck, 0.012 * moving * std.f32.sin(t * 34.0), w.truck_z)).yaw(-w.truck_turn) }
+
+priv fn place_truck(k: Kit, mut s: bloodshot.Scene3D, a: World, b: World, t: f32, moving: f32) {
+    let (pa, pb) = (truck_pose(a, t, moving), truck_pose(b, t + SHUTTER, moving))
+    let dirt = bloodshot.Weathering { mottle: 0.35, roughness_breakup: 0.5, scale: 2.2, grime_amount: 0.75, grime_height: 1.6, streak_amount: 0.5, streak_scale: 2.0 }
+    s.moving_instance(k.tank, pa, pb, bloodshot.Material3D { albedo: p3(0.68, 0.68, 0.7), metallic: 1.0, roughness: 0.17, weather: bloodshot.Weathering { roughness_breakup: 0.3, grime_amount: 0.4, grime_height: 2.0, streak_amount: 0.3, ..dirt } })
+    s.moving_instance(k.sign, pa, pb, bloodshot.Material3D { albedo: p3(1.0, 1.0, 1.0), albedo_map: k.name, roughness: 0.4, clearcoat: 0.6 })
+    s.moving_instance(k.cab, pa, pb, bloodshot.Material3D { weather: bloodshot.Weathering { mottle: 0.08, streak_amount: 0.08, roughness_breakup: 0.2, ..dirt }, ..lacquer(p3(0.8, 0.4, 0.01)) })
+    s.moving_instance(k.steel, pa, pb, bloodshot.Material3D { weather: bloodshot.Weathering { roughness_breakup: 0.3, ..dirt }, ..chrome() })
+    s.moving_instance(k.frame, pa, pb, bloodshot.Material3D { albedo: p3(0.02, 0.02, 0.022), roughness: 0.6 })
+    s.moving_instance(k.glass, pa, pb, bloodshot.Material3D { albedo: p3(0.01, 0.012, 0.015), roughness: 0.05, clearcoat: 1.0, coat_roughness: 0.02 })
+    s.moving_instance(k.lights, pa, pb, glow(p3(1.0, 0.88, 0.68), 26.0))
+    s.moving_instance(k.markers, pa, pb, glow(p3(1.0, 0.3, 0.03), 9.0))
+    for (x, wide) in [(-0.95f32, 0.95f32), (-4.3, 0.86), (-5.45, 0.86), (-8.95, 0.86), (-10.1, 0.86)] { for side in [-1.0f32, 1.0] {
+        let wa = pa.compose(axle(p3(x, 0.52, side * wide), a.truck / 0.52))
+        let wb = pb.compose(axle(p3(x, 0.52, side * wide), b.truck / 0.52))
+        s.moving_instance_trs(k.big_tyre, wa, wb, rubber())
+        s.moving_instance_trs(k.big_rim, wa, wb, chrome())
+    } }
+}
+
+priv fn headlights(k: Kit, mut s: bloodshot.Scene3D, x: f32, y: f32, z: f32, apart: f32, power: f32) {
+    if power <= 0.0 { return }
+    for side in [-1.0f32, 1.0] {
+        s.project(k.panel, bloodshot.Spot3D {
+            center: p3(x, y, z + side * apart), aim: p3(x + 16.0, 0.0, z + side * apart * 1.3), width: 0.2, height: 0.2, inner_deg: 9.0, outer_deg: 24.0
+        }.irradiance_at_aim(p3(1.0, 0.86, 0.64).mul(power)))
+    }
+}
+
+/// The road at night, its lamps and the city.
+priv fn place_set(k: Kit, mut s: bloodshot.Scene3D, near: f32) {
+    let up = bloodshot.Transform3D {}
+    s.instance(k.road, up, bloodshot.Material3D {
+        albedo: p3(0.045, 0.046, 0.05), roughness: 0.6, wetness: 0.72
+        weather: bloodshot.Weathering { mottle: 0.5, roughness_breakup: 0.6, micro_bump: 0.35, scale: 3.0 }
+    })
+    s.instance(k.paint, up, bloodshot.Material3D { albedo: p3(0.62, 0.6, 0.54), roughness: 0.5, weather: bloodshot.Weathering { mottle: 0.6, scale: 5.0 } })
+    s.instance(k.ground, up, bloodshot.Material3D { albedo: p3(0.02, 0.022, 0.02), roughness: 0.9 })
+    s.instance(k.rail, up, bloodshot.Material3D { albedo: p3(0.5, 0.5, 0.52), metallic: 1.0, roughness: 0.38 })
+    s.instance(k.poles, up, bloodshot.Material3D { albedo: p3(0.16, 0.17, 0.18), metallic: 0.6, roughness: 0.5 })
+    let sodium = p3(1.0, 0.46, 0.13)
+    s.instance(k.lamps, up, glow(sodium, 30.0))
+    s.instance(k.city, up, bloodshot.Material3D { albedo: p3(0.008, 0.009, 0.013), roughness: 0.7, emission: p3(3.2, 3.2, 3.2), emissive_map: k.windows })
+    s.instance(k.gantry, up, bloodshot.Material3D { albedo: p3(0.4, 0.4, 0.42), metallic: 1.0, roughness: 0.4 })
+    s.instance(k.banner, up, bloodshot.Material3D { albedo: p3(1.0, 1.0, 1.0), albedo_map: k.checks, roughness: 0.6, emission: p3(0.55, 0.55, 0.52), emissive_map: k.checks })
+    for i in 0..23 {
+        let x = lamp_x(i)
+        if std.f32.abs(x - near) > 60.0 { continue }
+        s.point_light(k.panel, bloodshot.PointLight3D { position: p3(x, 8.0, -4.45), intensity: sodium.mul(230.0), softening2: 0.3, radius: 0.18, direction: p3(0.0, -1.0, 0.2), inner_cos: 0.75, outer_cos: 0.1 })
+    }
+}
+
+/// Bright chips of steel that fly from (x, y, z) for `age` seconds.
+priv fn sparks(k: Kit, mut s: bloodshot.Scene3D, at: bloodshot.V3, age: f32, count: u64, forward: f32) {
+    if age <= 0.0 || age > 1.1 { return }
+    let cloud = bloodshot.SphereCloud3D {}
+    for i in 0..count {
+        let a = noise(i + 4000) * std.f32.TAU
+        let out = 2.0 + 13.0 * noise(i + 4400) * noise(i + 4600)
+        let v = p3(forward * (0.25 + 0.95 * noise(i + 5000)), out * std.f32.abs(std.f32.sin(a)) + 0.6, out * std.f32.cos(a))
+        let p = at.add(v.mul(age)).add(p3(0.0, -4.9 * age * age, 0.0))
+        if p.y < 0.01 { continue }
+        cloud.push_droplet(bloodshot.Droplet { pos: p, radius: 0.0045 + 0.007 * noise(i + 5400), stretch: 5.0 + 9.0 * noise(i + 5600), axis: .Some(v.unit()) })
+    }
+    s.sphere_cloud(cloud, bloodshot.Transform3D {}, glow(p3(1.0, 0.42, 0.1), 42.0 * (1.0 - unit(age, 0.3, 0.8))))
+}
+
+/// Flames from the tanker's two stacks. There are more of them the more memory esbuild has taken.
+priv fn flames(k: Kit, mut s: bloodshot.Scene3D, w: World, t: f32, burn: f32) {
+    let cloud = bloodshot.SphereCloud3D {}
+    for i in 0..(30.0 + 330.0 * burn).to_u64() {
+        let life = 0.18 + (0.16 + 0.34 * burn) * noise(i + 15000)
+        let turns = t / life + noise(i + 15400)
+        let age = (turns - std.f32.floor(turns)) * life
+        let sign: f32 = if i % 2 == 0 { 1.0 } else { -1.0 }
+        let v = p3(-3.0 - 2.0 * noise(i + 15800), 3.5 + 2.5 * noise(i + 16200), 0.9 * (noise(i + 16600) - 0.5))
+        cloud.push_droplet(bloodshot.Droplet { pos: p3(w.truck - 3.42, 4.05, sign * 0.98 + w.truck_z - 3.42 * w.truck_turn).add(v.mul(age)), radius: (0.045 + 0.06 * burn) * (1.0 - age / life) + 0.004, stretch: 2.6, axis: .Some(v.unit()) })
+    }
+    s.sphere_cloud(cloud, bloodshot.Transform3D {}, glow(p3(1.0, 0.33, 0.05), 11.0))
+}
+
+/// Rain around the camera. The drops are drawn as the streaks that a shutter would make of them.
+priv fn rain(k: Kit, mut s: bloodshot.Scene3D, w: World, t: f32, rate: f32) {
+    let cloud = bloodshot.SphereCloud3D {}
+    let ahead = w.aim.sub(w.eye).unit()
+    let side = ahead.cross(p3(0.0, 1.0, 0.0)).unit()
+    for i in 0..700 {
+        let depth = 1.2 + 15.0 * noise(i + 6000)
+        let across = (noise(i + 6700) - 0.5) * depth * 1.9
+        let fall = noise(i + 7400) * 7.0 - t * rate * (7.0 + 2.0 * noise(i + 8100))
+        let y = fall - std.f32.floor(fall / 7.0) * 7.0
+        let p = w.eye.add(ahead.mul(depth)).add(side.mul(across))
+        cloud.push_droplet(bloodshot.Droplet { pos: p3(p.x, y, p.z), radius: 0.0016, stretch: if rate < 0.2 { 1.6 } else { 42.0 }, axis: .Some(p3(0.08, 1.0, 0.0)) })
+    }
+    s.sphere_cloud(cloud, bloodshot.Transform3D {}, bloodshot.Material3D { albedo: p3(0.75, 0.8, 0.85), roughness: 0.12, clearcoat: 1.0, metallic: 0.5 })
+}
+
+/// Water thrown up behind the wheels at (x, z).
+priv fn spray(mut s: bloodshot.Scene3D, x: f32, z: f32, half: f32, speed: f32, t: f32, seed: u64) {
+    if speed < 1.0 { return }
+    let cloud = bloodshot.SphereCloud3D {}
+    for i in 0..900 {
+        let life = 0.5 * (0.4 + 0.6 * noise(i + seed))
+        let turns = t / life + noise(i + seed + 1000)
+        let age = (turns - std.f32.floor(turns)) * life
+        let sign: f32 = if i % 2 == 0 { 1.0 } else { -1.0 }
+        let up = speed * 0.075 * noise(i + seed + 2000)
+        let y = 0.05 + up * age - 4.9 * age * age
+        if y < 0.0 { continue }
+        let v = p3(-speed * 0.3, up - 9.8 * age, sign * speed * 0.03 * noise(i + seed + 3000))
+        cloud.push_droplet(bloodshot.Droplet { pos: p3(x - speed * 0.55 * age * (0.4 + noise(i + seed + 3500)), y, z + sign * half + v.z * age), radius: 0.003 + 0.007 * noise(i + seed + 2500), stretch: 3.5, axis: .Some(v.unit()) })
+    }
+    s.sphere_cloud(cloud, bloodshot.Transform3D {}, bloodshot.Material3D { albedo: p3(0.8, 0.84, 0.88), roughness: 0.15, clearcoat: 1.0 })
+}
+
+// ── Words ─────────────────────────────────────────────────────────────────────────────────────────
+
+priv const PAPER: ui.Color = ui.Color.srgb(246u8, 242u8, 232u8, 1.0)
+priv const DIM: ui.Color = ui.Color.srgb(168u8, 164u8, 156u8, 1.0)
+priv const RED: ui.Color = ui.Color.srgb(255u8, 84u8, 78u8, 1.0)
+priv const GOLD: ui.Color = ui.Color.srgb(250u8, 184u8, 40u8, 1.0)
+priv const BLACK: ui.Color = ui.Color.srgb(0u8, 0u8, 0u8, 1.0)
+
+/// The texts are laid out on 960x540 points. This is the size of the picture relative to that.
+priv fn zoom(st: bloodshot.Stage) -> f32 { st.output.logical_h() / 540.0 }
+
+/// Words from `from` to `to`, with the left edge, middle or right edge at `x` for `align` 0, 0.5 or 1.
+@derive(Copy)
+priv struct Word { x: f32, y: f32, size: f32, align: f32 = 0.5, ink: ui.Color = PAPER, face: u8 = ui.FACE_SEMIBOLD }
+
+priv fn say(mut st: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, text: str, w: Word, t: f32, from: f32, to: f32) {
+    let alpha = std.f32.min(unit(t, from, 0.08), 1.0 - unit(t, to - 0.14, 0.14))
+    if alpha <= 0.0 { return }
+    let z = zoom(st)
+    let style = bloodshot.TypeStyle.new(w.size * z, w.face, w.ink.with_alpha(alpha))
+    st.type_line(mut v, key, text, w.x * z - style.width(text) * w.align, w.y * z, style)
+}
+
+/// A filled box, for texts and levels.
+priv fn panel(st: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, r: ui.Rect, spec: bloodshot.PanelSpec) {
+    let z = zoom(st)
+    let _ = bloodshot.draw_panel_spec(mut v, key, ui.Rect.new(r.x * z, r.y * z, r.w * z, r.h * z), bloodshot.PanelSpec { radius: spec.radius * z, fill: spec.fill })
+}
+
+/// When the clock, the times and the memory levels are gone, before the camera goes in on the driver.
+priv const HUD_END: f32 = 20.7
+
+/// The race clock at the top of the picture, in steps of 0.001 ms until the last racer is done. All digits have
+/// the same width, so that they stand still while they count.
+priv fn timer(mut st: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, t: f32) {
+    let us = (std.f32.min(clock(t), MS[1]) * 1000.0 + 0.5).to_u64()
+    let text = "${us / 1000}.${us / 100 % 10}${us / 10 % 10}${us % 10} ms"
+    let shown = std.f32.min(unit(t, RACE, 0.3), 1.0 - unit(t, HUD_END - 0.3, 0.3))
+    panel(st, mut v, "clock plate", ui.Rect.new(384.0, 6.0, 192.0, 56.0), bloodshot.PanelSpec { radius: 8.0, fill: ui.Color.srgb(6u8, 6u8, 8u8, 0.78 * shown) })
+    say(mut st, mut v, "clock", text, Word { x: 480.0, y: 16.0, size: 31.0, face: ui.FACE_TABULAR_MONO }, t, RACE, HUD_END)
+}
+
+/// A racer's name at the top of the picture, its time once it is done, and its memory as a level that rises from 0 to 10 MB: esbuild at the left
+/// edge of the picture, this package at the right.
+priv fn level(mut st: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, i: u64, t: f32) {
+    let (edge, align): (f32, f32) = if i == 0 { (936.0, 1.0) } else { (24.0, 0.0) }
+    let left: f32 = if i == 0 { 848.0 } else { 16.0 }
+    let ink = if i == 0 { RED } else { GOLD }
+    let mb = megabytes(i, t)
+    let shown = std.f32.min(unit(t, RACE, 0.3), 1.0 - unit(t, HUD_END - 0.3, 0.3))
+    let ms_left = if i == 0 { edge - bloodshot.TypeStyle.new(24.0, ui.FACE_SEMIBOLD, PAPER).width("8.8 ms") } else { edge }
+    let mb_left = left + 48.0 - bloodshot.TypeStyle.new(22.0, ui.FACE_SEMIBOLD, PAPER).width("8.8 MB") * 0.5
+    panel(st, mut v, "plate$i", ui.Rect.new(left, 6.0, 96.0, 452.0), bloodshot.PanelSpec { radius: 8.0, fill: ui.Color.srgb(6u8, 6u8, 8u8, 0.78 * shown) })
+    say(mut st, mut v, "who$i", NAMES[i], Word { x: edge, y: 11.0, size: 18.0, align, ink }, t, RACE, HUD_END)
+    say(mut st, mut v, "ms$i", tenths(MS[i], "ms"), Word { x: ms_left, y: 34.0, size: 24.0, align: 0.0 }, t, finish(i), HUD_END)
+    say(mut st, mut v, "what$i", "memory", Word { x: left + 48.0, y: 88.0, size: 14.0, ink: DIM, face: ui.FACE_MEDIUM }, t, RACE, HUD_END)
+    panel(st, mut v, "well$i", ui.Rect.new(left + 28.0, 112.0, 40.0, 300.0), bloodshot.PanelSpec { radius: 4.0, fill: ui.Color.srgb(46u8, 45u8, 46u8, shown) })
+    panel(st, mut v, "fuel$i", ui.Rect.new(left + 28.0, 412.0 - 30.0 * mb, 40.0, 30.0 * mb), bloodshot.PanelSpec { radius: 4.0, fill: ink.with_alpha(shown) })
+    for n in 1..5 { panel(st, mut v, "tick$i$n", ui.Rect.new(left + 28.0, 411.0 - 60.0 * n.to_f32(), 12.0, 2.0), bloodshot.PanelSpec { radius: 0.0, fill: BLACK.with_alpha(shown) }) }
+    say(mut st, mut v, "mb$i", tenths(mb, "MB"), Word { x: mb_left, y: 422.0, size: 22.0, align: 0.0 }, t, RACE, HUD_END)
+}
+
+/// The README's chart for the file, over the picture beside the driver, and the command that installs the package.
+priv fn chart(mut st: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, t: f32) {
+    let shown = unit(t, CLOSE + 0.4, 0.3)
+    panel(st, mut v, "chart", ui.Rect.new(32.0, 76.0, 592.0, 276.0), bloodshot.PanelSpec { radius: 10.0, fill: ui.Color.srgb(8u8, 8u8, 11u8, 0.86 * shown) })
+    say(mut st, mut v, "file", "schemas.ts from zod, 4,317 lines", Word { x: 56.0, y: 88.0, size: 22.0, align: 0.0 }, t, CLOSE + 0.5, 99.0)
+    for part in 0..2 {
+        let top = 120.0 + 108.0 * part.to_f32()
+        let (title, most, name) = if part == 0 { ("Time", MS[1], "ms") } else { ("Peak memory", MB[1], "MB") }
+        say(mut st, mut v, "part$part", title, Word { x: 212.0, y: top, size: 17.0, align: 0.0, ink: DIM }, t, CLOSE + 0.5, 99.0)
+        for i in 0..2 {
+            let value = if part == 0 { MS[i] } else { MB[i] }
+            let y = top + 24.0 + 34.0 * i.to_f32()
+            let ink = if i == 0 { RED } else { GOLD }
+            let full = 300.0 * value / most
+            let from = CLOSE + 0.7 + 0.3 * part.to_f32()
+            say(mut st, mut v, "racer$part$i", NAMES[i], Word { x: 56.0, y: y + 2.0, size: 18.0, align: 0.0 }, t, CLOSE + 0.5, 99.0)
+            panel(st, mut v, "bar$part$i", ui.Rect.new(212.0, y, std.f32.max(full * snap(unit(t, from, 0.7)), 1.0), 26.0), bloodshot.PanelSpec { radius: 4.0, fill: ink.with_alpha(shown) })
+            say(mut st, mut v, "value$part$i", tenths(value, name), Word { x: 224.0 + full, y: y + 1.0, size: 20.0, align: 0.0 }, t, from + 0.6, 99.0)
+        }
+    }
+    say(mut st, mut v, "note", "Shorter is better. One thread, Apple M1 Max, esbuild 0.28.2 with its Go runtime.", Word { x: 56.0, y: 324.0, size: 13.0, align: 0.0, ink: DIM, face: ui.FACE_MEDIUM }, t, CLOSE + 0.5, 99.0)
+    // The command stands above the place where players show their controls.
+    let up = unit(t, CLOSE + 0.6, 0.3)
+    panel(st, mut v, "command", ui.Rect.new(32.0, 364.0, 896.0, 88.0), bloodshot.PanelSpec { radius: 10.0, fill: PAPER.with_alpha(up) })
+    say(mut st, mut v, "install", INSTALL, Word { x: 53.0, y: 389.0, size: 30.0, align: 0.0, ink: BLACK, face: ui.FACE_MONO }, t, CLOSE + 0.7, 99.0)
+}
+priv const INSTALL: str = "blood pkg add github:bloodhq/typescript@v0.1.0"
+
+priv fn words(mut st: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, t: f32) {
+    if t >= RACE && t < HUD_END {
+        for i in 0..2 { level(mut st, mut v, i, t) }
+        timer(mut st, mut v, t)
+    }
+    if t >= CLOSE { chart(mut st, mut v, t) }
+}
+
+// ── The film ──────────────────────────────────────────────────────────────────────────────────────
+
+@derive(Copy)
+pub struct Intro { priv kit: Kit }
+
+/// How long the shutter is open, in seconds.
+priv const SHUTTER: f32 = 0.012
+
+impl bloodshot.Painter for Intro {
+    fn draw(r: Intro, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        let t = bloodshot.secs(sample.t_ns)
+        let k = r.kit
+        v.stack("root", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            let a = world(t)
+            let b = world(t + SHUTTER)
+            // render.sh sets fewer samples and bounces than these, and the noise remover they need.
+            let quality = bloodshot.Trace3D {
+                spp: 8u32, bounces: 4u32, candidates: 8u32, denoise_passes: 4u32, coverage_filter: 0.6, exposure: 1.25, firefly_limit: 8.0, filter_glossy: 1.0
+                hdri: bloodshot.Environment3D { image: k.sky, linear_filter: true, strength: 0.4 }
+                fog: bloodshot.Fog { density: 0.0045, color: p3(0.035, 0.045, 0.07), max_opacity: 0.85 }
+            }
+            stage.scene3d.begin_shutter(lens(a), lens(b), quality)
+            let grid = t < RACE
+            place_set(k, mut stage.scene3d, a.eye.x)
+            let lit = unit(t, 3.3, 0.06)
+            place_car(k, mut stage.scene3d, a, b, lit)
+            place_arms(k, mut stage.scene3d, a)
+            headlights(k, mut stage.scene3d, a.car.x + 1.7, 0.74 + a.car.y, a.car.z, 0.42, 1.3 * lit)
+            if !grid && t < finish(0) { spray(mut stage.scene3d, a.car.x - 1.2, a.car.z, 0.78, 36.0, t, 9000) }
+            for i in 0..3 {
+                stage.scene3d.instance(k.lines[i], bloodshot.Transform3D {}, bloodshot.Material3D {
+                    albedo: p3(0.8, 0.78, 0.7), alpha_map: k.words[i], roughness: 0.45, weather: bloodshot.Weathering { mottle: 0.35, scale: 5.0 }
+                })
+            }
+            place_truck(k, mut stage.scene3d, a, b, t, if grid { 0.3 } else { 1.0 })
+            headlights(k, mut stage.scene3d, a.truck + 0.1, 1.08, a.truck_z, 0.86, 2.2 * unit(t, 3.7, 0.06))
+            if !grid {
+                spray(mut stage.scene3d, a.truck - 1.5, a.truck_z, 0.95, 12.0, t, 12000)
+                flames(k, mut stage.scene3d, a, t, covered(1, t))
+            }
+            let high = unit(a.eye.y, 3.0, 9.0) * unit(t, RACE, 0.3)
+            if high > 0.0 { stage.scene3d.aimed_silk(k.panel, bloodshot.AimedSilk { position: a.car.add(p3(5.0, 7.0, 7.0)), target: a.car.add(p3(0.0, 0.6, 0.0)), width: 2.4, height: 1.6, flux: p3(1.0, 0.86, 0.72).mul(700.0 * high) }) }
+            stage.scene3d.aimed_silk(k.panel, bloodshot.AimedSilk { position: p3(a.truck + 5.0, 5.0, 6.0), target: p3(a.truck - 3.0, 1.9, a.truck_z), width: 2.4, height: 1.6, flux: p3(1.0, 0.8, 0.6).mul(260.0 + 500.0 * high) })
+            // One more beside the road, for the tanker's side as it drives past the camera.
+            let beside = soft(unit(t, finish(1) - 0.6, 0.6))
+            if beside > 0.0 { stage.scene3d.aimed_silk(k.panel, bloodshot.AimedSilk { position: p3(a.truck - 5.0, 6.5, 11.5), target: p3(a.truck - 6.0, 2.0, a.truck_z), width: 5.0, height: 1.6, flux: p3(1.0, 0.86, 0.7).mul(1500.0 * beside) }) }
+            if a.spent > 0.0 { sparks(k, mut stage.scene3d, p3(TRACK - 1.0, 0.05, LANE), a.spent + 0.02, 260, 26.0) }
+            rain(k, mut stage.scene3d, a, t, 1.0)
+            // A cool light from behind and a warm one beside the camera shape the subject. Over the words on the road they
+            // are away: the wet road would mirror them, and their panels would throw shadows on the words.
+            let lamp = soft(unit(t, RACE - 1.5, 1.0))
+            if lamp > 0.0 {
+                let subject = a.focus
+                let away = subject.sub(a.eye).unit()
+                let side = away.cross(p3(0.0, 1.0, 0.0)).unit()
+                stage.scene3d.aimed_silk(k.panel, bloodshot.AimedSilk { position: subject.add(away.mul(5.0)).add(side.mul(3.5)).add(p3(0.0, 4.2, 0.0)), target: subject, width: 3.0, height: 1.2, flux: p3(0.42, 0.62, 1.0).mul(420.0 * lamp) })
+                stage.scene3d.aimed_silk(k.panel, bloodshot.AimedSilk { position: subject.sub(away.mul(3.0)).sub(side.mul(3.6)).add(p3(0.0, 3.0, 0.0)), target: subject, width: 2.2, height: 1.4, flux: p3(1.0, 0.74, 0.5).mul(190.0 * lamp) })
+            }
+            stage.set_cinema_grade(bloodshot.gpu.CinemaGrade {
+                log_contrast: 1.12, bloom_threshold: 1.6, bloom_intensity: 0.09, bloom_radius_px: 26.0, halation_intensity: 0.05, star_intensity: 0.0
+                anamorphic_stretch: 2.5, vignette: 0.28, ca_px: 0.6, grain: 0.012, grain_seed: 7u32, toe_warmth: -0.25, print_warmth: 0.15
+            })
+            words(mut stage, mut v, t)
+        }
+    }
+}
+
+priv fn ns(s: f32) -> u64 { (std.f32.max(s, 0.0).to_f64() * 1.0e9).to_u64() }
+
+/// The turning speed of an engine in rounds per minute, and how far its throttle is open, from 0 to 1.
+priv fn revs(i: u64, t: f32) -> (f32, f32) {
+    let s = t - RACE
+    if i == 1 {
+        // The tanker: it idles, then works its way up through long gears, and rolls on past the line.
+        if s < 0.0 { return (620.0 + 500.0 * bump(t, 3.7, 0.5), 0.3 + 0.5 * bump(t, 3.7, 0.5)) }
+        let u = s / 2.3
+        let g = u - std.f32.floor(u)
+        if g > 0.93 { return (mix(1850.0, 1250.0, (g - 0.93) / 0.07), 0.1) }
+        return (mix(1250.0, 1850.0, g / 0.93), 1.0)
+    }
+    if s < 0.0 {
+        // Two stabs at the throttle before the start.
+        let stab = std.f32.max(bump(t, 3.0, 0.55), bump(t, 3.7, 0.75))
+        return (1050.0 + 4900.0 * stab, 0.2 + 0.8 * stab)
+    }
+    let gears: [[f32; 4]; 5] = [[0.0, 0.8, 2600.0, 7500.0], [0.8, 1.8, 4700.0, 7600.0], [1.8, 3.0, 5200.0, 7700.0], [3.0, 4.4, 5600.0, 7700.0], [4.4, 6.0, 6000.0, 7800.0]]
+    for g in gears {
+        if s >= g[1] { continue }
+        let u = (s - g[0]) / (g[1] - g[0])
+        // The throttle closes for a moment while the gear changes.
+        if s > g[1] - 0.07 && g[1] < 6.0 { return (g[3] - 1500.0 * unit(s, g[1] - 0.07, 0.07), 0.05) }
+        return (mix(g[2], g[3], 1.0 - (1.0 - u) * (1.0 - u) * 0.8 - 0.2 * (1.0 - u)), 1.0)
+    }
+    // Off the throttle after the line, one stab for a lower gear, then it idles.
+    let stab = bump(t, finish(0) + 0.45, 0.4)
+    (mix(7800.0, 1000.0, snap(unit(s, 6.0, 1.3))) + 2300.0 * stab, 0.08 + 0.6 * stab)
+}
+priv fn bump(t: f32, from: f32, dur: f32) -> f32 {
+    let u = unit(t, from, dur)
+    if u < 0.35 { soft(u / 0.35) } else { 1.0 - soft((u - 0.35) / 0.65) }
+}
+
+/// The sound of an engine with six cylinders, sample by sample: every stroke sends a pulse and a burst of noise into three
+/// resonances of the exhaust. Distance, side and the change of pitch as it passes come from the picture.
+priv fn engine(mut dry: audio.sfx.Track, i: u64) {
+    let rate: f64 = 48000.0
+    let pipes: [f64; 3] = if i == 0 { [150.0, 460.0, 1350.0] } else { [62.0, 170.0, 520.0] }
+    let mixes: [f64; 3] = if i == 0 { [0.9, 1.0, 1.0] } else { [1.5, 0.9, 0.45] }
+    let uneven: [f64; 6] = [1.0, 0.78, 1.12, 0.86, 1.18, 0.74]
+    let low: Vec<f64> = [0.0, 0.0, 0.0]
+    let band: Vec<f64> = [0.0, 0.0, 0.0]
+    let (turn, whine, air, seed, last): (f64, f64, f64, u64, u64) = (0.0, 0.0, 0.0, 4711 + i, 9)
+    let (rpm, open, gain, pan, pitch): (f64, f64, f64, f64, f64) = (900.0, 0.2, 0.0, 0.0, 1.0)
+    let (to_gain, to_pan, to_pitch, before): (f64, f64, f64, f64) = (0.0, 0.0, 1.0, -1.0)
+    let pop: f64 = 1.0
+    for n in 0..dry.samples.len() / 2 {
+        let t = (n.to_f64() / rate).to_f32()
+        if n % 480 == 0 {
+            let w = world(t)
+            let at = if i == 0 { w.car.add(p3(-1.0, 0.5, 0.0)) } else { p3(w.truck - 2.5, 1.5, w.truck_z) }
+            let way = at.sub(w.eye)
+            let far = std.f32.sqrt(way.dot(way)).to_f64()
+            let right = w.aim.sub(w.eye).unit().cross(p3(0.0, 1.0, 0.0)).unit()
+            let reach: f64 = if i == 0 { 13.0 } else { 7.0 }
+            to_gain = unit(t, 0.2, 2.8).to_f64() / (1.0 + far / reach)
+            // The tanker is far down the road by the time the chart is up.
+            if i == 1 { to_gain = to_gain * (1.0 - 0.94 * soft(unit(t, 20.0, 3.0)).to_f64()) }
+            to_pan = 0.75 * (way.dot(right).to_f64() / std.f64.max(far, 0.1))
+            if before >= 0.0 { to_pitch = 343.0 / (343.0 + std.f64.max(std.f64.min((far - before) * 100.0, 40.0), -40.0)) }
+            before = far
+        }
+        if n % 48 == 0 { let (r, o) = revs(i, t); rpm += (r.to_f64() - rpm) * 0.09; open += (o.to_f64() - open) * 0.12 }
+        gain += (to_gain - gain) * 0.0006
+        pan += (to_pan - pan) * 0.0006
+        pitch += (to_pitch - pitch) * 0.0002
+        // Six strokes in two turns.
+        turn += rpm / 120.0 * pitch / rate
+        if turn >= 1.0 { turn -= 1.0 }
+        let c = (turn * 6.0).to_u64() % 6
+        let u = turn * 6.0 - c.to_f64()
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        let hiss = seed.to_f64() / 1073741824.0 - 1.0
+        if c != last {
+            last = c
+            // With the throttle closed at high revs, some strokes bang in the exhaust.
+            pop = if i == 0 && open < 0.3 && rpm > 2400.0 && hiss > 0.55 { 3.2 } else { 0.94 + 0.12 * hiss }
+        }
+        let rise = std.f64.min(u / 0.07, 1.0)
+        let pulse = uneven[c] * pop * rise * std.f64.exp(-4.5 * u) * (0.45 + 0.55 * open)
+        let x = pulse * (1.0 + (0.35 + 0.5 * open) * hiss) - 0.18
+        let out = 0.22 * x
+        for p in 0..3 {
+            let f = 2.0 * std.f64.sin(3.141592653589793 * pipes[p] * (0.94 + 0.10 * open) / rate)
+            low[p] = low[p] + f * band[p]
+            band[p] = band[p] + f * (x - low[p] - 0.55 * band[p])
+            out += mixes[p] * band[p] * 0.55
+        }
+        // The blower of the racing car and the turbo of the tanker.
+        whine += rpm / 60.0 * (if i == 0 { 14.0 } else { 90.0 }) * pitch / rate
+        if whine >= 1.0 { whine -= 1.0 }
+        out += (if i == 0 { 0.05 } else { 0.01 }) * open * std.f64.sin(whine * 6.283185307179586)
+        let hard = out * (1.6 + 1.6 * open)
+        let clipped = hard / std.f64.sqrt(1.0 + hard * hard)
+        // Air takes the high notes away with distance.
+        air += (clipped - air) * std.f64.min(0.4 + 0.75 * gain, 0.9)
+        let y = air * gain * (if i == 0 { 0.62 } else { 0.85 })
+        dry.samples[2 * n] = dry.samples[2 * n] + (y * std.f64.sqrt(0.5 - 0.5 * pan)).to_f32()
+        dry.samples[2 * n + 1] = dry.samples[2 * n + 1] + (y * std.f64.sqrt(0.5 + 0.5 * pan)).to_f32()
+    }
+}
+
+/// The two engines, a drum line once the race is on, and hits at the start and at the line.
+priv fn soundtrack() -> audio.Buffer {
+    let dry = audio.sfx.Track.new(bloodshot.BeatGrid.new(120.0).beat_ns(END_BEAT), 48000u32)
+    for i in 0..2 { engine(mut dry, i) }
+    // Over the words on the road.
+    dry.sweep(ns(0.05), 1500.0, 300.0, 1800.0, 1.2, -0.3, 0.3, 0.2)
+    for (at, hz) in [(0.2f32, 220.0f64), (1.7, 261.63), (2.6, 329.63)] { dry.strike(ns(at), .Felt, hz, 700.0, 0.35, 0.0, 0.3) }
+    let bass: [f64; 8] = [55.0, 55.0, 65.41, 55.0, 73.42, 65.41, 49.0, 55.0]
+    for i in 0..94 {
+        let at = RACE + i.to_f32() * 0.25
+        if at >= 28.0 { break }
+        // The drums stop while the car waits, and from the tanker's arrival until the shrug is over.
+        if at >= 12.0 && at < 16.5 || at >= 18.5 && at < 23.0 { continue }
+        if i % 2 == 0 { dry.tap(ns(at), 52.0, 0.45, 170.0, 0.25, 0.0, 0.34); dry.strike(ns(at), .Felt, bass[(i / 2) % 8], 420.0, 0.35, 0.0, 0.2) }
+        if i % 4 == 2 { dry.brush(ns(at), 130.0, 1900.0, 0.0, 0.2) }
+        dry.brush(ns(at), 45.0, 6800.0, 0.25, 0.06)
+    }
+    dry.add_cinema_impact(4.5, 1.0, -9.0)
+    dry.sweep(ns(5.0), 1300.0, 400.0, 2400.0, 1.3, 0.0, 0.0, 0.12)
+    dry.sweep(ns(7.2), 1000.0, 2400.0, 500.0, 1.3, 0.0, 0.2, 0.12)
+    dry.add_cinema_impact(10.5, 1.2, -6.0)
+    dry.strike(ns(14.8), .Wood, 660.0, 80.0, 0.5, 0.2, 0.2)
+    dry.add_cinema_impact(18.43, 0.7, -9.0)
+    // The tanker's wind, two small notes for the shrug, then the chart.
+    dry.sweep(ns(18.6), 1300.0, 500.0, 1500.0, 1.0, -0.6, 0.6, 0.22)
+    dry.strike(ns(21.05), .Wood, 392.0, 110.0, 0.5, 0.0, 0.26)
+    dry.strike(ns(21.25), .Wood, 311.13, 160.0, 0.5, 0.0, 0.26)
+    dry.add_cinema_impact(23.3, 0.8, -9.0)
+    dry.chime(ns(23.8), 523.25, 1400.0, 0.2, 0.0, 0.14)
+    dry.master_clean(-18.0, -2.0)
+}
+
+priv fn build_scene(path: str) -> bloodshot.Scene<Intro> needs { std.sys.Fs, bloodshot.TextHost } fails { bloodshot.Error } {
+    bloodshot.write_wav_i16(path, soundtrack())?
+    let c = bloodshot.BeatGrid.new(120.0)
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Road")
+    let cuts: Vec<u64> = []
+    seq.seek(ns(RACE))
+    let _ = seq.beat("Race")
+    seq.seek(ns(CLOSE))
+    let _ = seq.beat("Chart")
+    seq.seek(c.beat_ns(END_BEAT))
+    let g = bloodshot.Geometry3D {}
+    let kit = build_kit(mut g)?
+    bloodshot.Scene<Intro> {
+        title: "typescript intro", duration_ns: c.beat_ns(END_BEAT), spec: bloodshot.CanvasSpec.hd1080p60(), rig: Intro { kit }, geometry: move g
+        tl: seq.compile_timeline()?, audio: [bloodshot.AudioClip.single(path)], cuts: move cuts
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        let params = try { bloodshot.FilmParams.parse(std.os.args())? } catch { u => return cli.report(u) }
+        try {
+            params.apply_cli_overrides()?
+            match params.finish()? {
+                .Some(opts) => bloodshot.run_scene_cli(build_scene("target/typescript_intro.wav")?, opts)
+                .None => 0u8
+            }
+        } catch {
+            e => { std.sys.Stdio.eprintln("typescript intro: ${e.detail}"); 1u8 }
+        }
+    }
+}
