@@ -1,7 +1,7 @@
-// Measures the speed and memory of the package and of esbuild over the files named in a list, and draws the first file as a chart.
+// Measures the speed and memory of the package and of esbuild over the files named in a list, writes results.csv and draws the charts.
 // Usage: node bench.mjs <list>, on macOS, after build.sh and building esbuild-speed (see README.md)
 import { execFileSync, spawnSync } from "node:child_process"
-import { readFileSync } from "node:fs"
+import { readFileSync, writeFileSync } from "node:fs"
 import { loadavg } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -49,8 +49,12 @@ const rows = files.map((path, i) => ({
 }))
 
 const digits = x => x < 1 ? x.toFixed(2) : x.toFixed(1)
-// The chart shows the first file of the list.
-draw(rows[0].mid, rows[0].once)
+const columns = { median_ms: "mid", fastest_ms: "best", start_mb: "start", once_mb: "once", many_mb: "many" }
+writeFileSync(join(here, "results.csv"), [
+  ["file", "lines", ...Object.keys(columns).flatMap(k => [k, `esbuild_${k}`])],
+  ...rows.map(r => [r.name, r.lines, ...Object.values(columns).flatMap(k => r[k].map(k === "best" ? v => v.toFixed(2) : digits))]),
+].map(r => r.join(",") + "\n").join(""))
+draw()
 
 console.log(`Load average ${load.toFixed(0)} before the runs.\n`)
 const table = (heads, cells) => console.log([heads, heads.map(() => "---"), ...rows.map(cells)].map(r => `| ${r.join(" | ")} |`).join("\n") + "\n")

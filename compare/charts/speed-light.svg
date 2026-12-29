@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 292" width="760" height="292" role="img" aria-label="Speed of turning one file into JavaScript, compared with esbuild (more is better)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13">
+<rect width="760" height="292" fill="#ffffff"/>
+<text x="12" y="24" font-size="15" font-weight="600" fill="#1f2328">Speed of turning one file into JavaScript, compared with esbuild (more is better)</text>
+<circle cx="18" cy="44" r="5.5" fill="#00a888"/><text x="29" y="48.5" fill="#59636e">Faster than esbuild</text>
+<circle cx="188" cy="44" r="5.5" fill="#ee6c2b"/><text x="199" y="48.5" fill="#59636e">Slower than esbuild</text>
+<path d="M357 37v14" stroke="#59636e" stroke-width="2" stroke-dasharray="4 3"/><text x="369" y="48.5" fill="#59636e">The speed of esbuild</text>
+<text x="277.5" y="75" text-anchor="middle" font-size="12" fill="#59636e">1x</text>
+<text x="444.9" y="75" text-anchor="middle" font-size="12" fill="#59636e">2x</text>
+<text x="542.8" y="75" text-anchor="middle" font-size="12" fill="#59636e">3x</text>
+<text x="666.2" y="75" text-anchor="middle" font-size="12" fill="#59636e">5x</text>
+<g><title>ajv index.ts: this package 0.19 ms, esbuild 0.98 ms, the fastest run of each</title><path d="M12 84H748" stroke="#d8dee4"/>
+<text x="12" y="102.5" font-weight="600" fill="#1f2328">ajv index.ts</text>
+<path d="M277.5 98H673.7" stroke="#00a888" stroke-width="3" stroke-opacity="0.4"/>
+<circle cx="673.7" cy="98" r="7" fill="#00a888"/>
+<text x="748" y="102.5" text-anchor="end" fill="#59636e">5.2x</text></g>
+<g><title>onnxruntime-web ort-generated.ts: this package 0.77 ms, esbuild 3.41 ms, the fastest run of each</title><path d="M12 112H748" stroke="#d8dee4"/>
+<text x="12" y="130.5" font-weight="600" fill="#1f2328">onnxruntime-web ort-generated.ts</text>
+<path d="M277.5 126H636.8" stroke="#00a888" stroke-width="3" stroke-opacity="0.4"/>
+<circle cx="636.8" cy="126" r="7" fill="#00a888"/>
+<text x="748" y="130.5" text-anchor="end" fill="#59636e">4.4x</text></g>
+<g><title>Titlebar/index.tsx: this package 0.07 ms, esbuild 0.29 ms, the fastest run of each</title><path d="M12 140H748" stroke="#d8dee4"/>
+<text x="12" y="158.5" font-weight="600" fill="#1f2328">Titlebar/index.tsx</text>
+<path d="M277.5 154H620.7" stroke="#00a888" stroke-width="3" stroke-opacity="0.4"/>
+<circle cx="620.7" cy="154" r="7" fill="#00a888"/>
+<text x="748" y="158.5" text-anchor="end" fill="#59636e">4.1x</text></g>
+<g><title>hls.js base-stream-controller.ts: this package 0.39 ms, esbuild 1.58 ms, the fastest run of each</title><path d="M12 168H748" stroke="#d8dee4"/>
+<text x="12" y="186.5" font-weight="600" fill="#1f2328">hls.js base-stream-controller.ts</text>
+<path d="M277.5 182H615.3" stroke="#00a888" stroke-width="3" stroke-opacity="0.4"/>
+<circle cx="615.3" cy="182" r="7" fill="#00a888"/>
+<text x="748" y="186.5" text-anchor="end" fill="#59636e">4.1x</text></g>
+<g><title>zod schemas.ts: this package 0.95 ms, esbuild 2.67 ms, the fastest run of each</title><path d="M12 196H748" stroke="#d8dee4"/>
+<text x="12" y="214.5" font-weight="600" fill="#1f2328">zod schemas.ts</text>
+<path d="M277.5 210H527.1" stroke="#00a888" stroke-width="3" stroke-opacity="0.4"/>
+<circle cx="527.1" cy="210" r="7" fill="#00a888"/>
+<text x="748" y="214.5" text-anchor="end" fill="#59636e">2.8x</text></g>
+<g><title>Shrinking.tsx: this package 0.58 ms, esbuild 1.56 ms, the fastest run of each</title><path d="M12 224H748" stroke="#d8dee4"/>
+<text x="12" y="242.5" font-weight="600" fill="#1f2328">Shrinking.tsx</text>
+<path d="M277.5 238H516.4" stroke="#00a888" stroke-width="3" stroke-opacity="0.4"/>
+<circle cx="516.4" cy="238" r="7" fill="#00a888"/>
+<text x="748" y="242.5" text-anchor="end" fill="#59636e">2.7x</text></g>
+<g><title>@cloudflare/workers-types: this package 1.27 ms, esbuild 1.37 ms, the fastest run of each</title><path d="M12 252H748" stroke="#d8dee4"/>
+<text x="12" y="270.5" font-weight="600" fill="#1f2328">@cloudflare/workers-types</text>
+<path d="M277.5 266H295.8" stroke="#00a888" stroke-width="3" stroke-opacity="0.4"/>
+<circle cx="295.8" cy="266" r="7" fill="#00a888"/>
+<text x="748" y="270.5" text-anchor="end" fill="#59636e">1.1x</text></g>
+<path d="M277.5 84V280" stroke="#59636e" stroke-width="2" stroke-dasharray="5 4"/>
+</svg>

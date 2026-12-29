@@ -2,6 +2,8 @@
 
 Turns TypeScript and JSX into JavaScript, as a package for Blood programs (Blood 0.0.25). It needs no capabilities and has no dependencies. Its tests use the package [quickjs](https://github.com/bloodhq/quickjs), which projects that use this one don't fetch. In a new clone, run `blood pkg fetch` before `blood test`.
 
+It does one part of what [esbuild](https://esbuild.github.io) does. It turns one file at a time into JavaScript, and it doesn't bundle, minify, write source maps or compile for older browsers. [Limits](#limits) lists what is missing within that part.
+
 Every line of the output has the number it had in the source, so errors at run time name the right line without a source map. Code after a removed type stays in its column too, unless something had to be written before it in the line, as for an enum or JSX.
 
 ## Install
@@ -114,18 +116,27 @@ node compare.mjs list.txt --show 10
 
 ## Speed and memory
 
-Measured on 2026-12-28 on an M1 Max against esbuild 0.28.2, which was called as a Go library so that passing data between processes doesn't count. Other programs kept the machine busy (load average 41 on 10 cores).
+These charts measure one thing: turning a single TypeScript or TSX file into JavaScript. esbuild does much more than that. It also bundles, minifies, writes source maps, handles CSS and compiles for older browsers, and the charts say nothing about any of it. This package has none of those features.
+
+Even in this one task, esbuild does more work. It builds a syntax tree and prints the whole file again from it, while this package copies the source and changes parts of it. esbuild can also work on several files at once, which isn't measured here.
+
+On seven files, this package is 1.1 to 5.2 times as fast as esbuild and uses 0.24 to 0.45 times as much memory.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="compare/charts/zod-dark.svg">
-  <img src="compare/charts/zod-light.svg" alt="Bar chart. Time: blood-typescript 1.0 ms, esbuild 4.8 ms. Peak memory: blood-typescript 2.5 MB, esbuild 8.1 MB.">
+  <source media="(prefers-color-scheme: dark)" srcset="compare/charts/speed-dark.svg">
+  <img src="compare/charts/speed-light.svg" alt="Speed of turning one file into JavaScript compared with esbuild, from 5.2 times for ajv index.ts to 1.1 times for @cloudflare/workers-types">
 </picture>
 
-The chart is for zod's `core/schemas.ts`, 4,317 lines. Over all seven files this package takes 0.08 to 1.3 ms and 1.4 to 2.9 MB, and esbuild 0.45 to 6.1 ms and 5.7 to 9.9 MB.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="compare/charts/memory-dark.svg">
+  <img src="compare/charts/memory-light.svg" alt="Peak memory for turning one file into JavaScript compared with esbuild, from 0.24 times for ajv index.ts to 0.45 times for @cloudflare/workers-types">
+</picture>
+
+Measured on 2026-12-28 on an M1 Max against esbuild 0.28.2, which was called as a Go library so that passing data between processes doesn't count. Other programs kept the machine busy (load average 41 on 10 cores).
+
+The speed chart compares the fastest run of each program, because the busy machine affects that least. In the median run, this package is 1.5 to 10.5 times as fast.
 
 The memory is the peak of a small program that reads one file and turns it into JavaScript once. Before it starts on the file, that program takes 1.2 to 1.4 MB with this package and 4.0 to 4.5 MB with esbuild, most of which is Go's runtime.
-
-esbuild does more work: it builds a syntax tree and prints the whole file again from it, while this package copies the source and changes parts of it. esbuild can also work on several files at once, which this doesn't measure.
 
 <details>
 <summary>All numbers</summary>
@@ -156,7 +167,7 @@ Peak memory of the process in MB, as macOS counts it (`peak memory footprint`), 
 
 </details>
 
-To repeat it on macOS, with Go installed and after `./build.sh`. The second command also draws the chart again, for the first file of the list:
+To repeat it on macOS, with Go installed and after `./build.sh`. The second command writes [`compare/results.csv`](compare/results.csv) and draws the charts from it:
 
 ```bash
 cd compare/esbuild-speed && go build -o ../build/esbuild-speed .
