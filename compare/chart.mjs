@@ -1,4 +1,4 @@
-// Draws the README's bar charts from results.csv: time and peak memory for each file, with this package and with esbuild.
+// Draws the README's bar charts from results.csv: time and peak memory for each file, with this package ("blood") and with esbuild.
 // Usage: node chart.mjs. bench.mjs calls it after it has written results.csv.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
@@ -6,10 +6,10 @@ import { fileURLToPath } from "node:url"
 
 const here = dirname(fileURLToPath(import.meta.url))
 const themes = {
-  light: { bg: "#ffffff", ink: "#1f2328", muted: "#59636e", line: "#d8dee4", bars: ["#257de0", "#f47230"] },
-  dark: { bg: "#0d1117", ink: "#f0f6fc", muted: "#9198a1", line: "#30363d", bars: ["#3987e5", "#f47230"] },
+  light: { bg: "#ffffff", ink: "#1f2328", muted: "#59636e", line: "#d8dee4", bars: ["#257de0", "#8c959f"] },
+  dark: { bg: "#0d1117", ink: "#f0f6fc", muted: "#9198a1", line: "#30363d", bars: ["#3987e5", "#7d8590"] },
 }
-const names = ["This package", "esbuild"]
+const names = ["blood", "esbuild"]
 const [width, left, right, top, bar, gap, row] = [760, 250, 690, 84, 14, 2, 46]
 
 // `rows` hold a file and its two values. The bars start at zero and the scale is linear.
@@ -18,7 +18,7 @@ function chart(name, title, unit, digits, rows, ticks) {
   const bottom = top + row * rows.length
   for (const [mode, c] of Object.entries(themes)) {
     const key = names.map((label, i) =>
-      `<rect x="${12 + 120 * i}" y="38" width="12" height="12" rx="2" fill="${c.bars[i]}"/><text x="${30 + 120 * i}" y="48.5" fill="${c.muted}">${label}</text>`)
+      `<rect x="${12 + 80 * i}" y="38" width="12" height="12" rx="2" fill="${c.bars[i]}"/><text x="${30 + 80 * i}" y="48.5" fill="${c.muted}">${label}</text>`)
     const grid = ticks.map(t =>
       `<path d="M${x(t).toFixed(1)} ${top}V${bottom}" stroke="${t ? c.line : c.muted}"/><text x="${x(t).toFixed(1)}" y="${top - 9}" text-anchor="middle" font-size="12" fill="${c.muted}">${t} ${unit}</text>`)
     const bars = rows.flatMap((r, n) => {

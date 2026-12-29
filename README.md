@@ -120,16 +120,16 @@ These charts measure one thing: turning a single TypeScript or TSX file into Jav
 
 Even in this one task, esbuild does more work. It builds a syntax tree and prints the whole file again from it, while this package copies the source and changes parts of it. esbuild can also work on several files at once, which isn't measured here.
 
-On seven files, this package is 1.1 to 5.2 times as fast as esbuild and uses 0.24 to 0.45 times as much memory.
+On seven files, this package is 1.1 to 5.2 times as fast as esbuild and uses 0.24 to 0.45 times as much memory. The charts call it "blood".
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="compare/charts/time-dark.svg">
-  <img src="compare/charts/time-light.svg" alt="Time to turn one file into JavaScript. In proportion, the largest difference is ajv index.ts, 0.19 ms with this package and 0.98 ms with esbuild. The smallest is @cloudflare/workers-types, 1.27 ms and 1.37 ms.">
+  <img src="compare/charts/time-light.svg" alt="Time to turn one file into JavaScript. In proportion, the largest difference is ajv index.ts, 0.19 ms with blood and 0.98 ms with esbuild. The smallest is @cloudflare/workers-types, 1.27 ms and 1.37 ms.">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="compare/charts/memory-dark.svg">
-  <img src="compare/charts/memory-light.svg" alt="Peak memory to turn one file into JavaScript. In proportion, the largest difference is ajv index.ts, 1.6 MB with this package and 6.6 MB with esbuild. The smallest is @cloudflare/workers-types, 2.9 MB and 6.5 MB.">
+  <img src="compare/charts/memory-light.svg" alt="Peak memory to turn one file into JavaScript. In proportion, the largest difference is ajv index.ts, 1.6 MB with blood and 6.6 MB with esbuild. The smallest is @cloudflare/workers-types, 2.9 MB and 6.5 MB.">
 </picture>
 
 Measured on 2026-12-28 on an M1 Max against esbuild 0.28.2, which was called as a Go library so that passing data between processes doesn't count. Other programs kept the machine busy (load average 41 on 10 cores).
