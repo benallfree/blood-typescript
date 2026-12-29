@@ -1,12 +1,14 @@
 # typescript
 
-Turns TypeScript and JSX into JavaScript, as a package for Blood programs (Blood 0.0.25). It needs no capabilities and has no dependencies. Its tests use the package [quickjs](https://github.com/bloodhq/quickjs), which projects that use this one don't fetch. In a new clone, run `blood pkg fetch` before `blood test`.
+A Blood package that turns TypeScript and TSX into JavaScript. It removes the types, and rewrites enums, JSX and other syntax that JavaScript doesn't have.
 
-It does one part of what [esbuild](https://esbuild.github.io) does. It turns one file at a time into JavaScript, and it doesn't bundle, minify, write source maps or compile for older browsers. [Limits](#limits) lists what is missing within that part.
+It works on one file at a time. It doesn't check types, bundle, minify or compile for older browsers. [esbuild](https://esbuild.github.io) does all of those except checking types.
 
-Every line of the output has the number it had in the source, so errors at run time name the right line without a source map. Code after a removed type stays in its column too, unless something had to be written before it in the line, as for an enum or JSX.
+Line numbers stay the same, so an error at run time points to the right line of the TypeScript file.
 
 ## Install
+
+It needs Blood 0.0.25.
 
 ### Command line
 
@@ -176,6 +178,18 @@ cd compare/esbuild-speed && go build -o ../build/esbuild-speed .
 ```bash
 node compare/bench.mjs list.txt
 ```
+
+## Tests
+
+```bash
+blood pkg fetch
+```
+
+```bash
+blood test
+```
+
+The first command gets [quickjs](https://github.com/bloodhq/quickjs), which the tests use to run the JavaScript.
 
 ## Source
 
