@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 418" width="760" height="418" role="img" aria-label="Time to turn one file into JavaScript, in milliseconds (less is better)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13">
+<rect width="760" height="418" fill="#ffffff"/>
+<text x="12" y="24" font-size="15" font-weight="600" fill="#1f2328">Time to turn one file into JavaScript, in milliseconds (less is better)</text>
+<rect x="12" y="38" width="12" height="12" rx="2" fill="#257de0"/><text x="30" y="48.5" fill="#59636e">This package</text>
+<rect x="132" y="38" width="12" height="12" rx="2" fill="#f47230"/><text x="150" y="48.5" fill="#59636e">esbuild</text>
+<path d="M250.0 84V406" stroke="#59636e"/><text x="250.0" y="75" text-anchor="middle" font-size="12" fill="#59636e">0 ms</text>
+<path d="M379.0 84V406" stroke="#d8dee4"/><text x="379.0" y="75" text-anchor="middle" font-size="12" fill="#59636e">1 ms</text>
+<path d="M508.1 84V406" stroke="#d8dee4"/><text x="508.1" y="75" text-anchor="middle" font-size="12" fill="#59636e">2 ms</text>
+<path d="M637.1 84V406" stroke="#d8dee4"/><text x="637.1" y="75" text-anchor="middle" font-size="12" fill="#59636e">3 ms</text>
+<text x="238" y="111.5" text-anchor="end" fill="#1f2328">onnxruntime-web ort-generated.ts</text>
+<path d="M250 92h96.4a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3H250z" fill="#257de0"/><text x="356.4" y="103.5" font-size="12" fill="#1f2328" stroke="#ffffff" stroke-width="4" paint-order="stroke">0.77</text>
+<path d="M250 108h437.0a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3H250z" fill="#f47230"/><text x="697.0" y="119.5" font-size="12" fill="#1f2328" stroke="#ffffff" stroke-width="4" paint-order="stroke">3.41</text>
+<text x="238" y="157.5" text-anchor="end" fill="#1f2328">zod schemas.ts</text>
+<path d="M250 138h119.6a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3H250z" fill="#257de0"/><text x="379.6" y="149.5" font-size="12" fill="#1f2328" stroke="#ffffff" stroke-width="4" paint-order="stroke">0.95</text>
+<path d="M250 154h341.5a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3H250z" fill="#f47230"/><text x="601.5" y="165.5" font-size="12" fill="#1f2328" stroke="#ffffff" stroke-width="4" paint-order="stroke">2.67</text>
+<text x="238" y="203.5" text-anchor="end" fill="#1f2328">hls.js base-stream-controller.ts</text>
+<path d="M250 184h47.3a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3H250z" fill="#257de0"/><text x="307.3" y="195.5" font-size="12" fill="#1f2328" stroke="#ffffff" stroke-width="4" paint-order="stroke">0.39</text>
+<path d="M250 200h200.9a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3H250z" fill="#f47230"/><text x="460.9" y="211.5" font-size="12" fill="#1f2328" stroke="#ffffff" stroke-width="4" paint-order="stroke">1.58</text>
+<text x="238" y="249.5" text-anchor="end" fill="#1f2328">Shrinking.tsx</text>
+<path d="M250 230h71.8a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3H250z" fill="#257de0"/><text x="331.8" y="241.5" font-size="12" fill="#1f2328" stroke="#ffffff" stroke-width="4" paint-order="stroke">0.58</text>
+<path d="M250 246h198.3a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3H250z" fill="#f47230"/><text x="458.3" y="257.5" font-size="12" fill="#1f2328" stroke="#ffffff" stroke-width="4" paint-order="stroke">1.56</text>
+<text x="238" y="295.5" text-anchor="end" fill="#1f2328">@cloudflare/workers-types</text>
+<path d="M250 276h160.9a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3H250z" fill="#257de0"/><text x="420.9" y="287.5" font-size="12" fill="#1f2328" stroke="#ffffff" stroke-width="4" paint-order="stroke">1.27</text>
+<path d="M250 292h173.8a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3H250z" fill="#f47230"/><text x="433.8" y="303.5" font-size="12" fill="#1f2328" stroke="#ffffff" stroke-width="4" paint-order="stroke">1.37</text>
+<text x="238" y="341.5" text-anchor="end" fill="#1f2328">ajv index.ts</text>
+<path d="M250 322h21.5a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3H250z" fill="#257de0"/><text x="281.5" y="333.5" font-size="12" fill="#1f2328" stroke="#ffffff" stroke-width="4" paint-order="stroke">0.19</text>
+<path d="M250 338h123.5a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3H250z" fill="#f47230"/><text x="383.5" y="349.5" font-size="12" fill="#1f2328" stroke="#ffffff" stroke-width="4" paint-order="stroke">0.98</text>
+<text x="238" y="387.5" text-anchor="end" fill="#1f2328">Titlebar/index.tsx</text>
+<path d="M250 368h6.0a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3H250z" fill="#257de0"/><text x="266.0" y="379.5" font-size="12" fill="#1f2328" stroke="#ffffff" stroke-width="4" paint-order="stroke">0.07</text>
+<path d="M250 384h34.4a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3H250z" fill="#f47230"/><text x="294.4" y="395.5" font-size="12" fill="#1f2328" stroke="#ffffff" stroke-width="4" paint-order="stroke">0.29</text>
+</svg>

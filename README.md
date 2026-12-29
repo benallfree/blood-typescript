@@ -123,18 +123,18 @@ Even in this one task, esbuild does more work. It builds a syntax tree and print
 On seven files, this package is 1.1 to 5.2 times as fast as esbuild and uses 0.24 to 0.45 times as much memory.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="compare/charts/speed-dark.svg">
-  <img src="compare/charts/speed-light.svg" alt="Speed of turning one file into JavaScript compared with esbuild, from 5.2 times for ajv index.ts to 1.1 times for @cloudflare/workers-types">
+  <source media="(prefers-color-scheme: dark)" srcset="compare/charts/time-dark.svg">
+  <img src="compare/charts/time-light.svg" alt="Time to turn one file into JavaScript. In proportion, the largest difference is ajv index.ts, 0.19 ms with this package and 0.98 ms with esbuild. The smallest is @cloudflare/workers-types, 1.27 ms and 1.37 ms.">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="compare/charts/memory-dark.svg">
-  <img src="compare/charts/memory-light.svg" alt="Peak memory for turning one file into JavaScript compared with esbuild, from 0.24 times for ajv index.ts to 0.45 times for @cloudflare/workers-types">
+  <img src="compare/charts/memory-light.svg" alt="Peak memory to turn one file into JavaScript. In proportion, the largest difference is ajv index.ts, 1.6 MB with this package and 6.6 MB with esbuild. The smallest is @cloudflare/workers-types, 2.9 MB and 6.5 MB.">
 </picture>
 
 Measured on 2026-12-28 on an M1 Max against esbuild 0.28.2, which was called as a Go library so that passing data between processes doesn't count. Other programs kept the machine busy (load average 41 on 10 cores).
 
-The speed chart compares the fastest run of each program, because the busy machine affects that least. In the median run, this package is 1.5 to 10.5 times as fast.
+The time chart shows the fastest run of each program, because the busy machine affects that least. In the median run, this package is 1.5 to 10.5 times as fast.
 
 The memory is the peak of a small program that reads one file and turns it into JavaScript once. Before it starts on the file, that program takes 1.2 to 1.4 MB with this package and 4.0 to 4.5 MB with esbuild, most of which is Go's runtime.
 
