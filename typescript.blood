@@ -1654,7 +1654,12 @@ priv fn P.primary(mut p: P, arrows: bool) -> Ex fails { Stop } {
             if !p.kw(IN) { fail p.expected("\"in\"") }
             return p.plain(s)
         }
-        .At => fail p.decorator()
+        .At => {
+            p.decorators()?
+            p.expect_class()?
+            p.class(false, NOWHERE, false)?
+            return p.plain(s)
+        }
         _ => fail p.unexpected()
     }
     let id = p.t.name
@@ -2004,7 +2009,66 @@ priv fn P.import_call(mut p: P) -> Ex fails { Stop } {
     p.plain(s)
 }
 
-priv fn P.decorator(p: P) -> Stop { Stop { at: p.t.start, text: "Decorators are not supported" } }
+/// Decorators, from the first `@` on. They stay, without their types.
+priv fn P.decorators(mut p: P) fails { Stop } {
+    let base = p.targets.len()
+    while p.eat(.At)? {
+        if p.t.k == .LParen {
+            let _ = p.primary(false)?
+            continue
+        }
+        if p.t.k != .Name || p.t.name < RESERVED { fail p.expected("identifier") }
+        // Only `.x` and one call can follow: `[` and `*` belong to the member after the decorator.
+        let first = p.use_name(p.t.start, p.t.name, 0)
+        p.next()?
+        let dotted = false
+        while p.eat(.Dot)? {
+            if !(p.t.k is .Name | .Private) { fail p.expected("identifier") }
+            if !dotted && p.t.k == .Name {
+                p.refs[first.to_u64()].dot = p.t.name
+                p.refs[first.to_u64()].dot_end = p.t.end
+            }
+            dotted = true
+            p.next()?
+        }
+        if p.t.k is .Lt | .Shl {
+            let s = p.t.start
+            p.type_args(false)?
+            p.blank(s, p.prev)
+        }
+        if p.t.k == .LParen { p.args()? }
+    }
+    p.targets.truncate(base)
+}
+
+/// Only a class can follow the decorators before a statement or expression.
+priv fn P.expect_class(p: P) fails { Stop } { if !p.kw(CLASS) { fail p.expected("\"class\"") } }
+
+priv fn P.at_class(mut p: P) -> bool fails { Stop } {
+    if p.kw(CLASS) { return true }
+    if !p.kw(ABSTRACT) { return false }
+    let after = p.peek()?
+    after.k == .Name && after.name == CLASS && !after.nl
+}
+
+/// A statement that starts with decorators: a class, which may have an `export` after them.
+priv fn P.decorated(mut p: P, outer: bool) fails { Stop } {
+    p.decorators()?
+    let s = p.t.start
+    if p.kw(EXPORT) && outer {
+        let after = p.peek()?
+        if after.k == .Name && after.name == DEFAULT { after = p.scan(after.end)? }
+        if after.k != .Name || after.name != CLASS && after.name != ABSTRACT {
+            p.next()?
+            if p.kw(DEFAULT) { p.next()? }
+            fail p.expected("\"class\"")
+        }
+        let _ = p.export_statement(false, s)?
+        return
+    }
+    if !p.at_class()? { fail p.expected("\"class\"") }
+    let _ = p.declaration(false, s, NOWHERE, outer)?
+}
 
 // ---- Functions and classes
 
@@ -2091,7 +2155,7 @@ priv fn P.tail(mut p: P, is_async: bool, star: bool, constructs: bool) -> Fn fai
 priv fn P.params(mut p: P, constructs: bool) fails { Stop } {
     p.expect(.LParen, "(")?
     while p.t.k != .RParen {
-        if p.t.k == .At { fail p.decorator() }
+        if p.t.k == .At { fail Stop { at: p.t.start, text: "Decorators of parameters are not supported" } }
         if p.kw(THIS) {
             let s = p.t.start
             p.next()?
@@ -2321,8 +2385,12 @@ priv fn P.member(mut p: P) fails { Stop } {
     let hazard = p.asi == p.prev
     let s = p.t.start
     let m = p.mark()
-    if p.t.k == .At { fail p.decorator() }
+    let decorated = p.t.k == .At
+    if decorated { p.decorators()? }
+    let misplaced = Stop { at: s, text: "Decorators are not valid here" }
+    if decorated && p.t.k == .RBrace { fail p.expected("identifier") }
     if p.kw(STATIC) && p.peek()?.k == .LBrace {
+        if decorated { fail misplaced }
         p.next()?
         let f = p.outside_functions()
         p.body()?
@@ -2353,6 +2421,7 @@ priv fn P.member(mut p: P) fails { Stop } {
         let first = p.peek()?
         if first.k == .Name && p.scan(first.end)?.k == .Colon {
             // `[key: string]: T`
+            if decorated { fail misplaced }
             p.index()?
             if p.t.k == .Colon { p.annotation()? }
             p.semicolon()?
@@ -2366,8 +2435,11 @@ priv fn P.member(mut p: P) fails { Stop } {
     let constructs = !is_static && !star && !is_async && ((key.k == .Name && key.name == CONSTRUCTOR) || (key.k == .Str && p.text(key.start + 1, key.end - 1) == "constructor"))
     p.key()?
     p.optional()?
+    if decorated && gone { fail misplaced }
     if p.t.k is .LParen | .Lt | .Shl {
+        if decorated && constructs { fail misplaced }
         let f = p.tail(is_async, star, constructs)?
+        if decorated && !f.body { fail misplaced }
         if !f.body { p.semicolon()? }
         if !f.body || gone {
             p.forget(m)
@@ -2376,7 +2448,7 @@ priv fn P.member(mut p: P) fails { Stop } {
         return
     }
     if p.t.k == .Colon { p.annotation()? }
-    if accessor != NOWHERE && !gone { p.accessor(accessor, key, is_static)? }
+    if accessor != NOWHERE && !gone && !decorated { p.accessor(accessor, key, is_static)? }
     if p.eat(.Eq)? {
         let f = p.outside_functions()
         p.value()?
@@ -2468,7 +2540,10 @@ priv fn P.any_statement(mut p: P, outer: bool, hazard: bool, s: u64) -> bool fai
             p.next()?
             return true
         }
-        .At => fail p.decorator()
+        .At => {
+            p.decorated(outer)?
+            return true
+        }
         _ => {
             let _ = p.expr()?
             p.semicolon()?
@@ -3122,6 +3197,16 @@ priv fn P.export_statement(mut p: P, hazard: bool, s: u64) -> bool fails { Stop 
         }
         return true
     }
+    if p.t.k == .At {
+        let inner = p.t.start
+        if !p.ambient && !ns { p.exports = true }
+        p.decorators()?
+        if !p.at_class()? { fail p.expected("\"class\"") }
+        let _ = p.declaration(false, p.t.start, s, true)?
+        if cjs || ns { p.drop(s, inner, hazard) }
+        if ns { p.gives.push(Give { at: p.prev, space: p.space, name: p.last_name }) }
+        return true
+    }
     if p.t.k == .Eq {
         p.next()?
         p.put(s, p.prev, if p.format == .Module { "export default" } else { "module.exports =" })
@@ -3221,12 +3306,18 @@ priv fn P.export_default(mut p: P, hazard: bool, s: u64) -> bool fails { Stop } 
         p.drop(s, p.prev, hazard)
         return false
     }
+    let decorated = p.t.k == .At
+    if decorated {
+        p.decorators()?
+        if !p.at_class()? { fail p.expected("\"class\"") }
+    }
     let after = if p.t.k == .Name { p.peek()? } else { p.t }
     let abstracted = p.kw(ABSTRACT) && after.k == .Name && after.name == CLASS && !after.nl
     if abstracted {
         p.blank(p.t.start, after.start)
         p.next()?
     }
+    let start = p.t.start
     let function = p.kw(FUNCTION) || (p.kw(ASYNC) && after.k == .Name && after.name == FUNCTION && !after.nl)
     if function || p.kw(CLASS) {
         let m = p.mark()
@@ -3238,7 +3329,10 @@ priv fn P.export_default(mut p: P, hazard: bool, s: u64) -> bool fails { Stop } 
             return false
         }
         if cjs {
-            if p.last_name == NONE {
+            if p.last_name == NONE && decorated {
+                p.drop(s, inner, hazard)
+                p.def = Def { how: 2, s: start, e: p.last_head, end: p.prev, hazard, named: NONE }
+            } else if p.last_name == NONE {
                 p.def = Def { how: 2, s, e: p.last_head, end: p.prev, hazard, named: NONE }
             } else {
                 p.drop(s, inner, hazard)
@@ -3912,7 +4006,8 @@ priv fn P.write_default(mut p: P, t: Tables) {
     }
     // `function __default` where `export default function` was
     let head = p.text(p.def.s, p.def.e)
-    let kind = head[(std.text.find(head, "default") ?? 0) + 7..head.len()].trim()
+    // After decorators it is only `class`.
+    let kind = if head.starts_with("export") { head[(std.text.find(head, "default") ?? 0) + 7..head.len()].trim() } else { head }
     if kind.starts_with("abstract") { kind = kind[8..kind.len()].trim() }
     p.put(p.def.s, p.def.e, "$kind $v")
     let n = p.edits.len() - 1

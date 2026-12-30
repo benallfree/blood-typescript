@@ -12,7 +12,7 @@ These programs compare this package with esbuild 0.28.2: whether the output is t
 | 334 `.tsx` files from those repositories | 0 |
 | 76 small JSX cases in `jsx/` | 0 |
 
-This is why the 226 differ. Except for the decorators, which this package refuses, both results do the same:
+This is why the 226 differ. Except for the decorators, which this package refused at the time, both results do the same:
 
 | Files | Cause |
 |---|---|

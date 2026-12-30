@@ -151,6 +151,40 @@ test "classes" {
     }
 }
 
+test "decorators stay, without their types" {
+    provide { std.sys.Host } {
+        all_become([
+            ("@a @b.c<T>(x as any) @(d as any) abstract class A<T> {}", "@a @b.c   (x       ) @(d       )          class A    {}"),
+            ("class A { @a private readonly x: number = 1; @a() static async *m<T>(y?: T): void {} @a [k]: string; @a *g() {} @a get p(): 1 { return 1 } @a \"s\"!: 1; @a #q?: 1 }", "class A { @a                  x         = 1; @a() static async *m   (y    )       {} @a [k]        ; @a *g() {} @a get p()    { return 1 } @a \"s\"    ; @a #q     }"),
+            ("class A { @a accessor x: number = 1; @a private static accessor [y] = 2; @a accessor #z; accessor w }", "class A { @a accessor x         = 1; @a         static accessor [y] = 2; @a accessor #z; get w() { return this.#_accessor_w; } set w(_) { this.#_accessor_w = _; } #_accessor_w }"),
+            ("import { a, T } from \"m\"; @a export class A {} export @a class B { x: T } @a export default abstract class C {}", "import { a,   } from \"m\"; @a export class A {} export @a class B { x    } @a export default          class C {}"),
+            ("let x = 1\n@a class A { y = 1\n@a public [z] = 2\n@(b as any)\nw }\nx = @a<T>() class {}", "let x = 1\n@a class A { y = 1\n@a        [z] = 2\n@(b       )\nw }\nx = @a   () class {}"),
+        ], .Module)
+    }
+    for (src, part) in [
+        ("import { a } from \"m\"; @a export class A {}", "@import_m.a "),
+        ("import { a } from \"m\"; @a() export default class {}", "@import_m.a()      class __default"),
+        ("import { a } from \"m\"; export default @a() abstract class {}", "@import_m.a()          class __default"),
+        ("import { a } from \"m\"; export default @a class B {}", "default: () => B"),
+        ("namespace N { export const a = 1; @a export class C {} }", "C"),
+    ] { if !text_of_strip(src, .CommonJS).contains(part) { assert text_of_strip(src, .CommonJS) == part } }
+    for (src, want) in [
+        ("class A { @a constructor() {} }", "1:11: Decorators are not valid here"),
+        ("class A { constructor(@a x) {} }", "1:23: Decorators of parameters are not supported"),
+        ("class A { m(@a x) {} }", "1:13: Decorators of parameters are not supported"),
+        ("class A { @a static {} }", "1:11: Decorators are not valid here"),
+        ("class A { @a declare x: 1 }", "1:11: Decorators are not valid here"),
+        ("class A { @a m(): void; m() {} }", "1:11: Decorators are not valid here"),
+        ("class A { @a [k: string]: 1 }", "1:11: Decorators are not valid here"),
+        ("class A { @a }", "1:14: Expected identifier but found \"}\""),
+        ("@a export function f() {}", "1:11: Expected \"class\" but found \"function\""),
+        ("@a export @b class C {}", "1:11: Expected \"class\" but found \"@\""),
+        ("@a declare class C {}", "1:4: Expected \"class\" but found \"declare\""),
+    ] {
+        assert text_of_strip(src, .Module) == "fails: a.ts:$want"
+    }
+}
+
 test "types in statements and expressions" {
     provide { std.sys.Host } {
         all_become([
@@ -416,7 +450,7 @@ test "errors name the line of the TypeScript source" {
         }
     }
     assert text_of_strip("const x: = 1", .Module) == "fails: a.ts:1:10: Unexpected \"=\""
-    assert text_of_strip("let a\n  @b class C {}", .Module) == "fails: a.ts:2:3: Decorators are not supported"
+    assert text_of_strip("let a\n  @b function c() {}", .Module) == "fails: a.ts:2:6: Expected \"class\" but found \"function\""
     assert text_of_strip("#!/usr/bin/env node\nimport { a } from \"m\"; export { a }", .CommonJS).starts_with("#!/usr/bin/env node\n")
 }
 

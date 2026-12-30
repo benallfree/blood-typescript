@@ -70,11 +70,11 @@ Both functions fail with `typescript.Bad`. Its `message` is `<name>:<line>:<colu
 
 - Types aren't checked.
 - It works on one file at a time. It doesn't bundle, minify, write source maps or compile for older browsers.
-- Decorators are refused with an error.
+- Decorators of classes and their members stay as they are, so the JavaScript engine has to support standard decorators. Decorators of parameters, which only `experimentalDecorators` allows, are refused with an error.
 - React's automatic JSX runtime (`react/jsx-runtime`) isn't supported.
 - Imports that are never used as a value are removed, also from `.jsx` files.
 - `using` and the old `import … assert { … }` stay as they are, so the JavaScript engine has to support them.
-- `accessor` works only with a plain name.
+- `accessor` without a decorator works only with a plain name. With a decorator it stays as it is.
 - Code nested more than 250 levels deep is refused with an error. Code close to that limit needs a stack of 1 MB.
 - Some mistakes, such as declaring a name twice, are only found by the JavaScript engine.
 
